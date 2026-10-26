@@ -1,0 +1,481 @@
+--[[
+    akacross.draw - the screen-drawing surface behind a swappable backend:
+    the native renderer (MoonLoader's render* natives, in this file) or the
+    ImDrawList one (akacross.draw_imgui: antialiasing, rounding, one batched
+    draw list). A consumer draws through CONTRACT below and never asks which.
+
+    Not in the contract: alignment (the caller knows the width) and flag/tag
+    parsing (render.flags, the {RRGGBB} grammar describe the config; they
+    stay in akacross.render).
+
+    Frame ownership differs: native draws from the consumer's onD3DPresent,
+    imgui appends inside imgui's own frame. So the consumer hands over its
+    pass once (attach) and calls present() on every present. `visible` is a
+    predicate that mimgui polls from a worker thread: derive it once per
+    present and let the predicate read the result.
+
+    Capabilities: a backend declares `caps` and a consumer asks can('rounding')
+    before offering a control. Arguments a backend cannot honour are ignored.
+
+    Colour is always ARGB (0xAARRGGBB); a backend that needs ImU32 (ABGR)
+    swizzles inside. Handles belong to the backend that made them: a holder
+    compares generation() and reacquires when it changed. Natives are
+    injected like akacross.render's (defaults from _G, fakes through setup()).
+]]
+
+local M = { _VERSION = '0.5.1' }
+
+local render = require('akacross.render')
+
+-- ---------------------------------------------------------------------------
+-- Natives
+-- ---------------------------------------------------------------------------
+-- A plain index, not rawget: moondev fronts _G with a metatable, and rawget
+-- would read every native as nil (and draw nothing).
+local function bind(name)
+    local ok, fn = pcall(function() return _G[name] end)
+    if ok and type(fn) == 'function' then return fn end
+    return nil
+end
+
+-- An explicit list: `{drawBox = nil}` is an empty table, so pairs() would
+-- install nothing.
+local NATIVE_KEYS = {'drawBox', 'drawBoxWithBorder', 'drawTexture', 'loadTexture', 'releaseTexture'}
+
+local natives = {}
+
+--- Re-read the geometry and texture natives from _G (at load and in setup()).
+--- The font natives are akacross.render's (render.rebind()).
+function M.rebind()
+    natives.drawBox           = bind('renderDrawBox')
+    natives.drawBoxWithBorder = bind('renderDrawBoxWithBorder')
+    natives.drawTexture       = bind('renderDrawTexture')
+    natives.loadTexture       = bind('renderLoadTextureFromFile')
+    natives.releaseTexture    = bind('renderReleaseTexture')
+    return M
+end
+M.rebind()
+
+--- setup{drawBox =, drawTexture =, ...} - override any native. Anything omitted
+--- keeps whatever _G had. This is the test seam.
+function M.setup(opts)
+    for _, key in ipairs(NATIVE_KEYS) do
+        if opts and opts[key] then natives[key] = opts[key] end
+    end
+    return M
+end
+
+-- ---------------------------------------------------------------------------
+-- The contract
+-- ---------------------------------------------------------------------------
+--[[
+    Every function a backend provides; register() names what is missing.
+
+      box(x, y, w, h, argb, rounding)
+      boxBorder(x, y, w, h, argb, borderSize, borderArgb, rounding)
+      texture(tex, x, y, w, h, angle, argb)
+
+      loadTexture(path)  -> tex or nil        releaseTexture(tex)
+
+      acquireFont(name, size, flags) -> font or nil
+      swapFont(old, name, size, flags) -> the handle to hold from now on
+      releaseFont(font)
+
+      measure(font, text) -> pixel width      height(font) -> line height
+      text(font, str, x, y, argb) -> drew?
+
+      attach(drawPass, visible)               detach()
+      present()
+
+    A rect with zero width or height draws nothing in both backends (an empty
+    bar's fill). `rounding` is a capability, ignored where unsupported.
+    measure and text take the raw string with its {RRGGBB} tags, so a width
+    always matches what is drawn.
+]]
+M.CONTRACT = {
+    'box', 'boxBorder', 'texture',
+    'loadTexture', 'releaseTexture',
+    'acquireFont', 'swapFont', 'releaseFont',
+    'measure', 'height', 'text',
+    'attach', 'detach', 'present',
+}
+
+-- ---------------------------------------------------------------------------
+-- The native backend
+-- ---------------------------------------------------------------------------
+-- Thin: akacross.render owns the font half, so what is left is five natives.
+local nativeBackend = {}
+
+-- `rounding` is dropped (renderDrawBox has no argument for it); empty `caps`
+-- tells consumers not to offer it.
+nativeBackend.caps = {}
+
+function nativeBackend.box(x, y, w, h, color, _rounding)
+    if not natives.drawBox then return end
+    natives.drawBox(x, y, w, h, color)
+end
+
+function nativeBackend.boxBorder(x, y, w, h, color, bsize, bcolor, _rounding)
+    if not natives.drawBoxWithBorder then return end
+    natives.drawBoxWithBorder(x, y, w, h, color, bsize, bcolor)
+end
+
+-- A nil texture draws nothing (a missing icon file must not raise every frame).
+function nativeBackend.texture(tex, x, y, w, h, angle, color)
+    if tex == nil or not natives.drawTexture then return end
+    natives.drawTexture(tex, x, y, w, h, angle or 0, color)
+end
+
+-- One cell of an atlas: impossible with renderDrawTexture, so the native
+-- backend declines and the caller keeps per-file textures.
+function nativeBackend.textureUV()
+    return false
+end
+
+function nativeBackend.loadTexture(path)
+    if not natives.loadTexture then return nil end
+    if type(path) ~= 'string' or path == '' then return nil end
+    local ok, tex = pcall(natives.loadTexture, path)
+    if not ok then return nil end
+    return tex
+end
+
+function nativeBackend.releaseTexture(tex)
+    if tex == nil or not natives.releaseTexture then return false end
+    pcall(natives.releaseTexture, tex)
+    return true
+end
+
+nativeBackend.acquireFont = render.acquire
+nativeBackend.swapFont    = render.swap
+nativeBackend.releaseFont = render.release
+nativeBackend.height      = render.height
+nativeBackend.describeFont = render.describe
+
+--- Tags stripped here: render.measure takes plain text, the interface raw.
+function nativeBackend.measure(font, text)
+    return render.measure(font, render.plain(text))
+end
+
+nativeBackend.text = render.draw
+
+-- The native frame: present() is the moment to draw.
+local nativeDrawPass, nativeVisible
+
+function nativeBackend.attach(drawPass, visible)
+    nativeDrawPass, nativeVisible = drawPass, visible
+end
+
+function nativeBackend.detach()
+    nativeDrawPass, nativeVisible = nil, nil
+end
+
+function nativeBackend.present()
+    if not nativeDrawPass then return end
+    if nativeVisible and not nativeVisible() then return end
+    nativeDrawPass()
+end
+
+-- ---------------------------------------------------------------------------
+-- The registry
+-- ---------------------------------------------------------------------------
+local backends = {native = nativeBackend}
+local activeName = 'native'
+local active = nativeBackend
+local generation = 0
+-- The consumer's pass is kept here, so a backend switch hands it over without
+-- a re-attach.
+local attachedPass, attachedVisible = nil, nil
+local central, recording, localReplay, itemLayer = nil, nil, nil, 0
+-- attach{refresh}: how often a central pass is recorded (Hz, or a function
+-- returning Hz or nil for every frame). In between, the host keeps the last
+-- commands. lastRecord is os.clock() of the last accepted recording;
+-- forceRecord asks for the next frame after a keep the host refused.
+local refreshOf, lastRecord, recordedOnce, forceRecord = nil, 0, false, false
+local texturePaths = {}
+
+-- Opt-in per producer: backends keep measurement and resources; only the final
+-- primitives go to the central owner.
+function M.central(name, priority)
+    central = require('akacross.overlay_client').new(name, priority)
+end
+
+function M.layer(priority)
+    assert(type(priority) == 'number' and priority == priority and math.abs(priority) < math.huge)
+    itemLayer = priority
+end
+
+local function record(op, args, resource)
+    local localArgs = {}
+    for i, value in ipairs(args) do localArgs[i] = value end
+    if resource ~= nil then args[1] = resource end
+    recording[#recording + 1] = {op = op, args = args, layer = itemLayer}
+    localReplay[#localReplay + 1] = {op = op, args = localArgs}
+    return true
+end
+
+-- The frame goes to the host through client:send(): commands equal to the
+-- last accepted ones become a keep(), anything else a submit (see
+-- akacross.overlay_client). A client without send() submits.
+local function refreshHz()
+    local r = refreshOf
+    if type(r) == 'function' then
+        local ok, value = pcall(r)
+        r = ok and value or nil
+    end
+    r = tonumber(r)
+    return r and r > 0 and r or nil
+end
+
+-- Whether a central pass has to be recorded at `now` rather than kept.
+local function recordDue(now)
+    if forceRecord or not recordedOnce then return true end
+    local hz = refreshHz()
+    return not hz or now - lastRecord >= 1 / hz or now < lastRecord
+end
+
+local function dispatchPass()
+    if not central or not central:ready() then return attachedPass() end
+    local now = os.clock()
+    -- Not due: the host paints the last commands again.
+    if not recordDue(now) and central:keep() then return end
+    local commands, fallback = {}, {}
+    recording, localReplay, itemLayer = commands, fallback, 0
+    local ok, err = pcall(attachedPass)
+    recording, localReplay = nil, nil
+    if not ok then error(err, 0) end
+    local accepted
+    if central.send then accepted = central:send(activeName, commands)
+    else accepted = central:submit(activeName, commands) end
+    lastRecord, recordedOnce, forceRecord = now, accepted and true or false, false
+    if not accepted then
+        -- On a host failure replay the computed pass locally; calling the
+        -- producer twice would apply dragging and game logic twice.
+        for _, c in ipairs(fallback) do active[c.op](unpack(c.args)) end
+    end
+end
+
+-- The imgui backend's frame need not be built while the pass is not due:
+-- mimgui HOLD skips NewFrame/Render when every rendering subscription of the
+-- script can hold, and OnHold keeps the central commands. A refused keep
+-- records next frame.
+local function canHold()
+    return central ~= nil and refreshOf ~= nil and central:ready() and not recordDue(os.clock())
+end
+local function onHold()
+    if not (central and central:keep()) then forceRecord = true end
+end
+
+local function attachActive()
+    active.attach(dispatchPass, attachedVisible)
+    if active.hold then active.hold(canHold, onHold) end
+end
+
+-- register(name, impl) -> true, or nil and a message naming what is missing
+-- (a forgotten function would otherwise be a nil call inside a draw pass).
+function M.register(name, impl)
+    if type(name) ~= 'string' or name == '' then
+        return nil, 'draw.register: a backend needs a name'
+    end
+    if type(impl) ~= 'table' then
+        return nil, ('draw.register: %s is not a table'):format(name)
+    end
+    local missing = {}
+    for i = 1, #M.CONTRACT do
+        local key = M.CONTRACT[i]
+        if type(impl[key]) ~= 'function' then missing[#missing + 1] = key end
+    end
+    if #missing > 0 then
+        return nil, ('draw.register: backend %q is missing %s')
+            :format(name, table.concat(missing, ', '))
+    end
+    backends[name] = impl
+    return true
+end
+
+--- Every registered backend name, sorted.
+function M.list()
+    local names = {}
+    for name in pairs(backends) do names[#names + 1] = name end
+    table.sort(names)
+    return names
+end
+
+function M.available(name) return backends[name] ~= nil end
+
+--- The active backend's name.
+function M.backend() return activeName end
+
+-- can('rounding') -> whether the active backend can do it. Unknown names and
+-- missing `caps` are false.
+function M.can(what)
+    local caps = active.caps
+    if type(caps) ~= 'table' then return false end
+    return caps[what] and true or false
+end
+
+-- Counts backend switches (and invalidations): a holder of font or texture
+-- handles reacquires when it no longer matches.
+function M.generation() return generation end
+
+-- invalidate() -> the new generation. For a backend whose handed-out handles
+-- changed meaning (the imgui atlas rebuilt: cached widths are wrong).
+function M.invalidate()
+    generation = generation + 1
+    return generation
+end
+
+-- use(name) -> ok, changed. `ok` false: no such backend and nothing changed.
+function M.use(name)
+    local impl = backends[name]
+    if not impl then return false, false end
+    if impl == active then return true, false end
+
+    -- The old backend lets go of the pass before the new one takes it.
+    if attachedPass then active.detach() end
+    activeName, active = name, impl
+    generation = generation + 1
+    if attachedPass then attachActive() end
+    forceRecord = true
+    return true, true
+end
+
+-- ---------------------------------------------------------------------------
+-- The frame
+-- ---------------------------------------------------------------------------
+--[[
+    attach(drawPass, visible[, {refresh = hz}]) -> true, or false if there is
+    nothing to attach.
+
+    `drawPass` runs once per frame the HUD is shown, when the backend decides.
+    `visible` is an optional predicate (polled from mimgui's worker thread).
+    refresh (a number, or a function returning one or nil) applies to a
+    central pass: recorded at most that often, the host repainting the last
+    commands in between. The pass must be a pure picture of state kept
+    elsewhere; return nil while something needs every frame (dragging).
+]]
+function M.attach(drawPass, visible, opts)
+    if type(drawPass) ~= 'function' then return false end
+    if attachedPass then active.detach() end
+    attachedPass, attachedVisible = drawPass, visible
+    refreshOf = type(opts) == 'table' and opts.refresh or nil
+    forceRecord = true
+    attachActive()
+    return true
+end
+
+--- Stop drawing. The backend tears down whatever it registered.
+function M.detach()
+    if not attachedPass then return false end
+    active.detach()
+    attachedPass, attachedVisible = nil, nil
+    return true
+end
+
+--- One present, offered to the backend: call from onD3DPresent on every
+--- present, whichever backend is active.
+function M.present()
+    return active.present()
+end
+
+-- Lines describing what is drawing and what it can do, plus the active
+-- backend's own `report`.
+function M.report()
+    local lines = {
+        ('renderer: %s   (available: %s)')
+            :format(activeName, table.concat(M.list(), ', ')),
+        ('generation: %d   rounding: %s   pass: %s')
+            :format(generation, tostring(M.can('rounding')),
+                    attachedPass and 'attached' or 'NONE'),
+    }
+    if type(active.report) == 'function' then
+        local ok, extra = pcall(active.report)
+        if ok and type(extra) == 'table' then
+            for i = 1, #extra do lines[#lines + 1] = extra[i] end
+        end
+    end
+    return lines
+end
+
+-- ---------------------------------------------------------------------------
+-- The surface
+-- ---------------------------------------------------------------------------
+-- One forwarder per function, not the backend's functions copied onto M: a
+-- caller that hoisted `local box = draw.box` keeps following switches, and the
+-- export audit (test/exports.lua) reads assignments statically.
+function M.box(x, y, w, h, color, rounding)
+    if recording then return record('box', {x, y, w, h, color or -1, rounding or 0}) end
+    return active.box(x, y, w, h, color, rounding)
+end
+
+function M.boxBorder(x, y, w, h, color, bsize, bcolor, rounding)
+    if recording then return record('boxBorder', {x, y, w, h, color or -1, bsize or 0, bcolor or -1, rounding or 0}) end
+    return active.boxBorder(x, y, w, h, color, bsize, bcolor, rounding)
+end
+
+function M.texture(tex, x, y, w, h, angle, color)
+    if recording then
+        if tex == nil then return end
+        local path = texturePaths[tex]
+        assert(path, 'central overlay texture must be loaded through akacross.draw')
+        return record('texture', {tex, x, y, w, h, angle or 0, color or -1}, path)
+    end
+    return active.texture(tex, x, y, w, h, angle, color)
+end
+
+-- textureUV(tex, x, y, w, h, angle, color, u0, v0, u1, v1) -> drew? One cell of
+-- an atlas; optional (native returns false). Ask draw.can('atlas') first.
+function M.textureUV(tex, x, y, w, h, angle, color, u0, v0, u1, v1)
+    if recording then
+        if not M.can('atlas') or tex == nil then return false end
+        local path = texturePaths[tex]
+        assert(path, 'central overlay texture must be loaded through akacross.draw')
+        return record('textureUV', {tex, x, y, w, h, angle or 0, color or -1,
+            u0 or 0, v0 or 0, u1 or 1, v1 or 1}, path)
+    end
+    if not active.textureUV then return false end
+    return active.textureUV(tex, x, y, w, h, angle, color, u0, v0, u1, v1)
+end
+
+function M.loadTexture(path)
+    local tex = active.loadTexture(path)
+    if tex ~= nil then texturePaths[tex] = path end
+    return tex
+end
+
+function M.releaseTexture(tex)
+    if tex ~= nil then texturePaths[tex] = nil end
+    return active.releaseTexture(tex)
+end
+
+function M.acquireFont(name, size, flags)
+    return active.acquireFont(name, size, flags)
+end
+
+function M.swapFont(old, name, size, flags)
+    return active.swapFont(old, name, size, flags)
+end
+
+function M.releaseFont(font)
+    return active.releaseFont(font)
+end
+
+function M.measure(font, text)
+    return active.measure(font, text)
+end
+
+function M.height(font)
+    return active.height(font)
+end
+
+function M.text(font, str, x, y, color)
+    if recording then
+        if font == nil or type(str) ~= 'string' or str == '' then return false end
+        local spec = active.describeFont and active.describeFont(font)
+        assert(spec, 'central overlay font has no description')
+        return record('text', {font, str, x, y, color or -1}, spec)
+    end
+    return active.text(font, str, x, y, color)
+end
+
+return M
