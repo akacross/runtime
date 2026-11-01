@@ -31,7 +31,7 @@
     is none. Pure Lua: the sinks are injected.
 ]]
 
-local M = { _VERSION = '0.3.1' }
+local M = { _VERSION = '0.4.0' }
 
 -- ---------------------------------------------------------------------------
 -- Levels
@@ -294,18 +294,22 @@ local function prune(fs, dir, sep, keep)
     for i = 1, #names - keep do fs.remove(dir .. sep .. names[i]) end
 end
 
-local function header(id)
+-- `name`: the file's, without .log ('akacross'); `kept`: earlier sessions are
+local function header(id, name, kept)
     -- the legend lines up with fileLine's columns
-    return ('==== akacross log - game session started %s (session %d) ====\r\n'
-        .. 'One file per game session; earlier sessions are in logs\\akacross\\.\r\n\r\n'
+    return ('==== %s log - game session started %s (session %d) ====\r\n%s\r\n\r\n'
         .. '%-8s  %-' .. NAME_WIDTH .. 's  %-5s  %s\r\n')
-        :format(os.date('%Y-%m-%d %H:%M:%S', id), id, 'time', 'script', 'level', 'area: message')
+        :format(name, os.date('%Y-%m-%d %H:%M:%S', id), id,
+            kept and ('One file per game session; earlier sessions are in logs\\%s\\.'):format(name)
+                or 'One file per game session; it starts over at every launch.',
+            'time', 'script', 'level', 'area: message')
 end
 
 -- Make `path` this session's file. A header already naming this session means
 -- nothing to do; otherwise the previous session (and an akacross.old.log) is
 -- moved to <dir>/<its start>.log, the header written, and sessions past
--- `keep` removed. Returns a warning to show, or nil.
+-- `keep` removed; `keep` 0 keeps none and makes no folder. Returns a warning
+-- to show, or nil.
 local function beginSession(path, o)
     local id = o.session or M.sessionId()
     local exists, first = readFirst(o.open, path)
@@ -314,6 +318,15 @@ local function beginSession(path, o)
 
     local sep = path:match('[/\\]') or '\\'
     local dir = path:gsub('%.log$', '')
+    local name = dir:match('([^/\\]+)$') or 'akacross'
+    if o.keep == 0 then
+        local f = o.open(path, 'wb')
+        if f then
+            pcall(f.write, f, header(id, name, false))
+            pcall(f.close, f)
+        end
+        return nil
+    end
     pcall(o.fs.mkdir, dir)
     local warning
     if exists and first ~= '' then
@@ -331,7 +344,7 @@ local function beginSession(path, o)
 
     local f = o.open(path, 'wb')
     if f then
-        pcall(f.write, f, header(id))
+        pcall(f.write, f, header(id, name, true))
         pcall(f.close, f)
     end
     pcall(prune, o.fs, dir, sep, o.keep or M.KEEP_SESSIONS)

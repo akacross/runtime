@@ -43,7 +43,7 @@
 ]]
 
 local window = {}
-window._VERSION = '0.10.5'
+window._VERSION = '0.10.6'
 window.IDLE_HZ = 15   -- an open menu's redraw rate while nobody touches it (spec.idle overrides)
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
@@ -1193,10 +1193,11 @@ end
 
     `whileEditing = true` (or a function) shows it while editing even when its
     conditions say no, so it can be placed. Escape ends an edit before it
-    closes any menu; the mod that started it draws a Done bar.
+    closes any menu. A local edit draws a Done bar; a global one has the
+    overlay host's banner alone.
 ]]
 window.EDIT_VAR = 'AKACROSS_LAYOUT_EDIT'
-local editLocal, editStarter, editFallback = false, false, false
+local editLocal, editFallback = false, false
 local editPolledAt, editPolled, editBuf = -1, false, nil
 local EDIT_POLL = 0.1
 
@@ -1237,7 +1238,6 @@ function window.setEditing(scope, on)
             if c then pcall(c.SetEnvironmentVariableA, window.EDIT_VAR, on and '1' or '0') end
             editFallback = scope == 'global' and on
             editPolled, editPolledAt = scope == 'global' and on, os.clock()
-            editStarter = scope == 'global' and on
         end
     end
 end
@@ -1251,11 +1251,10 @@ function window.addEditable()
 end
 function window.hasEditables() return (window._editables or 0) > 0 end
 
---- The Done bar shows in the mod that is editing alone, or that started a
---- global edit (the overlay host's banner names /layout for the rest).
+--- The Done bar shows in the mod that is editing alone. A global edit has
+--- the overlay host's banner instead, however it was started.
 function window.editBarVisible()
-    if editLocal then return true end
-    return editStarter and window.globalEditing()
+    return editLocal and not window.globalEditing()
 end
 
 editEscape = {
@@ -1359,7 +1358,7 @@ function Registry:_editWheel()
 end
 
 local barFlags
---- The Done bar, top centre, in the mod that is editing alone or started it.
+--- The Done bar, top centre, in the mod that is editing alone.
 function Registry:_drawEditBar()
     if not window.editBarVisible() then return end
     local sr = self.screenRes
@@ -1370,8 +1369,7 @@ function Registry:_drawEditBar()
     eb.x, eb.y = 0.5, 0
     imgui.SetNextWindowPos(ea, imgui.Cond.Always, eb)
     if imgui.Begin('##akacrossLayoutEdit', nil, barFlags) then
-        local scope = window.globalEditing() and 'every mod' or (self.owner or 'this mod')
-        imgui.Text(('Editing the layout of %s'):format(scope))
+        imgui.Text(('Editing the layout of %s'):format(self.owner or 'this mod'))
         imgui.TextDisabled('Drag an outlined element to move it, scroll over it to resize. Escape also finishes.')
         if imgui.Button('Done##akacrossLayoutEdit') then window.setEditing(nil, false) end
     end

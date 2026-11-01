@@ -22,7 +22,7 @@
 ]]
 
 local deps = {}
-deps._VERSION = '0.11.0'
+deps._VERSION = '0.11.1'
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -1100,8 +1100,11 @@ function deps.plan(manifests, opts)
             end
         else
             row.action = 'keep'
-            -- Locally modified (the release's version, other bytes): reported
-            -- and kept. Only a reinstall (force) replaces it.
+            -- Locally modified (the release's version, bytes no installed
+            -- manifest offers at that version): reported and kept. Only a
+            -- reinstall (force) replaces it. Two manifests may hash one
+            -- version differently (a file changed without a version bump),
+            -- so a match with any of them is not a modification.
             local own
             for _, cand in ipairs(offers[path] or {}) do
                 if not own or (cand.version and own.version and cmp(cand.version, own.version) > 0) then own = cand end
@@ -1109,7 +1112,11 @@ function deps.plan(manifests, opts)
             if opts.hashOf and own and own.sha256 and installed and installed.version
                 and own.version and cmp(installed.version, own.version) == 0 then
                 local actual = opts.hashOf(path)
-                if actual and actual ~= own.sha256 then
+                local known = false
+                for _, cand in ipairs(offers[path] or {}) do
+                    if cand.sha256 == actual and cand.version and cmp(cand.version, own.version) == 0 then known = true end
+                end
+                if actual and not known then
                     row.action, row.sha256, row.version, row.from = 'modified', own.sha256, own.version, own.from
                     row.url = own.url
                 end

@@ -1,6 +1,14 @@
 {
     "entries": [
         {
+            "version": "1.0.1",
+            "changes": [
+                "A shared file is no longer shown as \"modified here\" when it matches the copy another installed mod's release lists for the same version (seen on lib/akacross/mimgui/README.md next to a mod not updated since October 16).",
+                "Editing every mod's layout (Edit all mods, or /layout) shows one notice, the banner at the top of the screen, instead of a mod's Done bar under it. The Done bar is for editing one mod's layout alone.",
+                "A script can keep a log file of its own that starts over at every launch, with no folder of earlier sessions (fixes uses it for logs\\fixes.log)."
+            ]
+        },
+        {
             "version": "1.0.0",
             "changes": [
                 "The akacross libraries every akacross mod shares are released on their own: a fix to them is one update for every mod at once, offered in each mod's Interface tab > Updates as Shared runtime.",
