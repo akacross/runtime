@@ -4,8 +4,9 @@
     A script of its own (loaded by import()) that every mod reaches through
     EXPORTS: mods mark a line while handling it, every other mod still gets
     the line as sent, and it is dropped or rewritten when samp.dll shows it
-    (akacross.chat_hook; incoming RPCs do not reach scripts in load order).
-    The rules are akacross.chat_gate_core's.
+    (incoming RPCs do not reach scripts in load order). The hook and the
+    rules live in lib/akacross/core.dll (akacross.core), so no Lua runs inside
+    samp.dll; without the DLL, akacross.chat_hook and chat_gate_core do it.
 
     No hook (an unchecked samp.dll build, or another hook first) means
     hide/replace answer false and clients hide lines themselves. The hook's
@@ -17,10 +18,17 @@ script_version('0.2.1')
 -- /perf (akacross.perf): first, so it sees this script's waits and handlers. Inert until /perf.
 do local ok, perf = pcall(require, 'akacross.perf'); if ok then perf.setup{env = getfenv(1)} end end
 -- Not 'work-in-pause': nothing here needs to run while paused.
-local _VERSION = '0.2.2'
+local _VERSION = '0.3.0'
 
 local core = require('akacross.chat_gate_core').new()
 local hookM = require('akacross.chat_hook')
+local ffi = require('ffi')
+local native = nil
+do
+    local ok, coreM = pcall(require, 'akacross.core')
+    if ok then native = coreM.load(); if native then native = {lib = native, problems = coreM.CHAT_PROBLEMS} end end
+end
+local U32 = 4294967296
 
 local gateLog do
     local ok, logM = pcall(require, 'akacross.log')
@@ -64,6 +72,16 @@ end
 
 local function tryHook()
     if hooked then return true end
+    if native then
+        local r = native.lib.AkChat_Install(0)
+        if r == 0 then
+            hooked, hookProblem = true, nil
+            log('info', 'hooked samp.dll %s (native): lines are hidden for the client only', ffi.string(native.lib.AkChat_Build()))
+            return true
+        end
+        hookProblem = native.problems[tonumber(r)] or ('error ' .. tonumber(r))
+        return false
+    end
     local ok, problem = hookM.install(onLine)
     if ok then
         hooked, hookProblem = true, nil
@@ -77,26 +95,56 @@ end
 EXPORTS = {}
 function EXPORTS.epoch() return epoch end
 -- Unhooked, the gate cannot act: false tells the client to hide it itself.
-function EXPORTS.hide(color, text) return hooked and core:hide(color, text) or false end
+function EXPORTS.hide(color, text)
+    if not hooked then return false end
+    if native then
+        if type(color) ~= 'number' or type(text) ~= 'string' then return false end
+        return native.lib.AkChat_Mark(color % U32, text, 0, 0, nil) == 1
+    end
+    return core:hide(color, text)
+end
 function EXPORTS.replace(color, text, newColor, newText)
-    return hooked and core:replace(color, text, newColor, newText) or false
+    if not hooked then return false end
+    if native then
+        if type(color) ~= 'number' or type(text) ~= 'string'
+            or type(newColor) ~= 'number' or type(newText) ~= 'string' then return false end
+        return native.lib.AkChat_Mark(color % U32, text, 1, newColor % U32, newText) == 1
+    end
+    return core:replace(color, text, newColor, newText)
 end
 function EXPORTS.version() return _VERSION end
 
 function onScriptTerminate(s)
     -- By id: two handles to the same script need not be the same object.
-    if s and s.id == thisScript().id then hookM.uninstall(); hooked = false end
+    if s and s.id == thisScript().id then
+        if native then native.lib.AkChat_Uninstall() else hookM.uninstall() end
+        hooked = false
+    end
 end
 
 -- /chatgate: what the gate has seen, for checking it in game.
+-- The native gate's numbers and last miss, as chat_gate_core keeps them.
+local function nativeStats()
+    local out = ffi.new('uint32_t[5]')
+    native.lib.AkChat_Stats(out)
+    local st = {lines = out[0], marks = out[1], hidden = out[2], replaced = out[3], stale = out[4]}
+    local mc, lc = ffi.new('uint32_t[1]'), ffi.new('uint32_t[1]')
+    local mt, lt = ffi.new('char[256]'), ffi.new('char[256]')
+    local miss = nil
+    if native.lib.AkChat_LastMiss(mc, mt, lc, lt, 256) == 1 then
+        miss = {markColor = tonumber(mc[0]), markText = ffi.string(mt), lineColor = tonumber(lc[0]), lineText = ffi.string(lt)}
+    end
+    return st, miss
+end
 local function report()
-    local st = core.stats
+    local st, m = core.stats, core.lastMiss
+    if native then st, m = nativeStats() end
+    local build = native and (hooked and ffi.string(native.lib.AkChat_Build()) .. ', native') or tostring(hookM.installed())
     local say = function(text) sampAddChatMessage('{9A9A9A}[chat_gate]{FFFFFF} ' .. text, -1) end
     say(('v%s, load %d, %s'):format(_VERSION, epoch,
-        hooked and ('hooked samp.dll ' .. tostring(hookM.installed())) or ('NOT hooked: ' .. tostring(hookProblem))))
+        hooked and ('hooked samp.dll ' .. build) or ('NOT hooked: ' .. tostring(hookProblem))))
     say(('lines seen %d, marks %d, hidden %d, rewritten %d, stale marks %d'):format(
         st.lines, st.marks, st.hidden, st.replaced, st.stale))
-    local m = core.lastMiss
     if m then
         say(('last unmatched mark: %s "%s"'):format(tostring(m.markColor), m.markText:sub(1, 50)))
         say(('  met line: %s "%s"'):format(tostring(m.lineColor), m.lineText:sub(1, 50)))
@@ -112,5 +160,16 @@ function main()
     -- Ours by name: a reload must take it over from the dead copy.
     if sampIsChatCommandDefined('chatgate') then sampUnregisterChatCommand('chatgate') end
     sampRegisterChatCommand('chatgate', report)
+    if not native then wait(-1) end
+    -- the first mark that met another line, said once: the native hook cannot log
+    while not reportedMiss do
+        wait(1000)
+        local _, m = nativeStats()
+        if m then
+            reportedMiss = true
+            log('info', 'a mark did not match its line: mark %s %q, line %s %q',
+                tostring(m.markColor), m.markText:sub(1, 60), tostring(m.lineColor), m.lineText:sub(1, 60))
+        end
+    end
     wait(-1)
 end

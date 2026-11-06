@@ -23,7 +23,7 @@
     injected like akacross.render's (defaults from _G, fakes through setup()).
 ]]
 
-local M = { _VERSION = '0.5.1' }
+local M = { _VERSION = '0.5.3' }
 
 local render = require('akacross.render')
 
@@ -186,7 +186,7 @@ local generation = 0
 -- The consumer's pass is kept here, so a backend switch hands it over without
 -- a re-attach.
 local attachedPass, attachedVisible = nil, nil
-local central, recording, localReplay, itemLayer = nil, nil, nil, 0
+local central, recording, itemLayer = nil, nil, 0
 -- attach{refresh}: how often a central pass is recorded (Hz, or a function
 -- returning Hz or nil for every frame). In between, the host keeps the last
 -- commands. lastRecord is os.clock() of the last accepted recording;
@@ -200,18 +200,37 @@ function M.central(name, priority)
     central = require('akacross.overlay_client').new(name, priority)
 end
 
+--- Whether passes go to the overlay host now (it holds its own fonts and textures).
+function M.centralReady()
+    return central ~= nil and central:ready() == true
+end
+
 function M.layer(priority)
     assert(type(priority) == 'number' and priority == priority and math.abs(priority) < math.huge)
     itemLayer = priority
 end
 
-local function record(op, args, resource)
-    local localArgs = {}
-    for i, value in ipairs(args) do localArgs[i] = value end
-    if resource ~= nil then args[1] = resource end
-    recording[#recording + 1] = {op = op, args = args, layer = itemLayer}
-    localReplay[#localReplay + 1] = {op = op, args = localArgs}
-    return true
+-- A pass records into command tables reused from pass to pass: two lists, and
+-- never the one the client still compares against (client:last()). A client
+-- without last() may keep what it is sent, so it gets new tables every pass.
+-- `handle` is what a replay draws with when args[1] went to the host as a
+-- texture path or font description.
+local lists, pools = {{}, {}}, {{}, {}}
+local pool, count = nil, 0
+
+-- slot(op, n, handle) -> args, command: the next command, its args cut to n.
+local function slot(op, n, handle)
+    count = count + 1
+    local c = pool and pool[count]
+    if not c then
+        c = {op = op, args = {}, layer = 0, handle = false}
+        if pool then pool[count] = c end
+    end
+    c.op, c.layer, c.handle = op, itemLayer, handle or false
+    local a = c.args
+    for k = #a, n + 1, -1 do a[k] = nil end
+    recording[count] = c
+    return a, c
 end
 
 -- The frame goes to the host through client:send(): commands equal to the
@@ -238,11 +257,18 @@ local function dispatchPass()
     if not central or not central:ready() then return attachedPass() end
     local now = os.clock()
     -- Not due: the host paints the last commands again.
-    if not recordDue(now) and central:keep() then return end
-    local commands, fallback = {}, {}
-    recording, localReplay, itemLayer = commands, fallback, 0
+    if not recordDue(now) and central:keep(true) then return end
+    local commands
+    if central.last then
+        local i = central:last() == lists[1] and 2 or 1
+        commands, pool = lists[i], pools[i]
+    else
+        commands, pool = {}, nil
+    end
+    recording, count, itemLayer = commands, 0, 0
     local ok, err = pcall(attachedPass)
-    recording, localReplay = nil, nil
+    recording = nil
+    for k = #commands, count + 1, -1 do commands[k] = nil end
     if not ok then error(err, 0) end
     local accepted
     if central.send then accepted = central:send(activeName, commands)
@@ -251,7 +277,11 @@ local function dispatchPass()
     if not accepted then
         -- On a host failure replay the computed pass locally; calling the
         -- producer twice would apply dragging and game logic twice.
-        for _, c in ipairs(fallback) do active[c.op](unpack(c.args)) end
+        for i = 1, #commands do
+            local c = commands[i]
+            if c.handle then active[c.op](c.handle, unpack(c.args, 2))
+            else active[c.op](unpack(c.args)) end
+        end
     end
 end
 
@@ -259,11 +289,16 @@ end
 -- mimgui HOLD skips NewFrame/Render when every rendering subscription of the
 -- script can hold, and OnHold keeps the central commands. A refused keep
 -- records next frame.
+-- holdChecked: canHold found the host this tick, so onHold need not look again.
+local holdChecked = false
 local function canHold()
-    return central ~= nil and refreshOf ~= nil and central:ready() and not recordDue(os.clock())
+    holdChecked = central ~= nil and refreshOf ~= nil and central:ready()
+    return holdChecked and not recordDue(os.clock())
 end
 local function onHold()
-    if not (central and central:keep()) then forceRecord = true end
+    local checked = holdChecked
+    holdChecked = false
+    if not (central and central:keep(checked)) then forceRecord = true end
 end
 
 local function attachActive()
@@ -404,12 +439,21 @@ end
 -- caller that hoisted `local box = draw.box` keeps following switches, and the
 -- export audit (test/exports.lua) reads assignments statically.
 function M.box(x, y, w, h, color, rounding)
-    if recording then return record('box', {x, y, w, h, color or -1, rounding or 0}) end
+    if recording then
+        local a = slot('box', 6)
+        a[1], a[2], a[3], a[4], a[5], a[6] = x, y, w, h, color or -1, rounding or 0
+        return true
+    end
     return active.box(x, y, w, h, color, rounding)
 end
 
 function M.boxBorder(x, y, w, h, color, bsize, bcolor, rounding)
-    if recording then return record('boxBorder', {x, y, w, h, color or -1, bsize or 0, bcolor or -1, rounding or 0}) end
+    if recording then
+        local a = slot('boxBorder', 8)
+        a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8] =
+            x, y, w, h, color or -1, bsize or 0, bcolor or -1, rounding or 0
+        return true
+    end
     return active.boxBorder(x, y, w, h, color, bsize, bcolor, rounding)
 end
 
@@ -418,7 +462,9 @@ function M.texture(tex, x, y, w, h, angle, color)
         if tex == nil then return end
         local path = texturePaths[tex]
         assert(path, 'central overlay texture must be loaded through akacross.draw')
-        return record('texture', {tex, x, y, w, h, angle or 0, color or -1}, path)
+        local a = slot('texture', 7, tex)
+        a[1], a[2], a[3], a[4], a[5], a[6], a[7] = path, x, y, w, h, angle or 0, color or -1
+        return true
     end
     return active.texture(tex, x, y, w, h, angle, color)
 end
@@ -430,8 +476,10 @@ function M.textureUV(tex, x, y, w, h, angle, color, u0, v0, u1, v1)
         if not M.can('atlas') or tex == nil then return false end
         local path = texturePaths[tex]
         assert(path, 'central overlay texture must be loaded through akacross.draw')
-        return record('textureUV', {tex, x, y, w, h, angle or 0, color or -1,
-            u0 or 0, v0 or 0, u1 or 1, v1 or 1}, path)
+        local a = slot('textureUV', 11, tex)
+        a[1], a[2], a[3], a[4], a[5], a[6], a[7] = path, x, y, w, h, angle or 0, color or -1
+        a[8], a[9], a[10], a[11] = u0 or 0, v0 or 0, u1 or 1, v1 or 1
+        return true
     end
     if not active.textureUV then return false end
     return active.textureUV(tex, x, y, w, h, angle, color, u0, v0, u1, v1)
@@ -471,9 +519,13 @@ end
 function M.text(font, str, x, y, color)
     if recording then
         if font == nil or type(str) ~= 'string' or str == '' then return false end
-        local spec = active.describeFont and active.describeFont(font)
+        local a, c = slot('text', 5, font)
+        -- described into the command's own table, kept with it
+        local spec = active.describeFont and active.describeFont(font, c.spec)
         assert(spec, 'central overlay font has no description')
-        return record('text', {font, str, x, y, color or -1}, spec)
+        c.spec = spec
+        a[1], a[2], a[3], a[4], a[5] = spec, str, x, y, color or -1
+        return true
     end
     return active.text(font, str, x, y, color)
 end

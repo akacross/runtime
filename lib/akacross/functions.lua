@@ -1,5 +1,5 @@
 local extra_funcs = {}
-extra_funcs._VERSION = '0.2.4'
+extra_funcs._VERSION = '0.2.5'
 -- Logs through akacross.log when it loads, else print.
 local L do
     local ok, logM = pcall(require, 'akacross.log')
@@ -127,14 +127,27 @@ local function ompBrowserOpen()
     return ok and open == true
 end
 
+-- Unity RP's ESC menu (akacross.urp_menu) stands in for GTA's pause menu.
+-- false = not installed.
+local urpMenu
+local function urpMenuOpen()
+    if urpMenu == nil then
+        local ok, mod = pcall(require, 'akacross.urp_menu')
+        urpMenu = ok and type(mod) == 'table' and type(mod.open) == 'function' and mod or false
+    end
+    if not urpMenu then return false end
+    local ok, open = pcall(urpMenu.open)
+    return ok and open == true
+end
+
 -- `scoreboard` also covers open.mp's in-game server browser (a full-screen list
--- taking the cursor and keys).
+-- taking the cursor and keys), `pause` Unity RP's ESC menu.
 function checkChatDialogScoreboardConsolePause(chat, dialog, scoreboard, console, pause)
 	return (not chat or not sampIsChatInputActive()) and
 	       (not dialog or not sampIsDialogActive()) and
 	       (not scoreboard or not (sampIsScoreboardOpen() or ompBrowserOpen())) and
 	       (not console or not isSampfuncsConsoleActive()) and 
-	       (not pause or not isPauseMenuActive())
+	       (not pause or not (isPauseMenuActive() or urpMenuOpen()))
 end
 
 function formatNumber(num)

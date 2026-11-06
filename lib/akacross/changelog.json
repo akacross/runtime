@@ -1,6 +1,15 @@
 {
     "entries": [
         {
+            "version": "1.0.2",
+            "changes": [
+                "Fonts and images that mods draw through the shared overlay (hud's weapon icons, hitinformer's damage numbers and hitmarkers) stay loaded while they are off screen, so the next time they show the game does not stall loading them again.",
+                "On Unity RP, the launcher's own ESC menu counts as the pause menu: akacross mods hide their windows and on-screen text while it is open and leave Escape to it, as they do for GTA's pause menu.",
+                "Try-out: /overlayframe draws akacross mods' menus and on-screen elements inside the game's own frame instead of on top of the finished picture. They then sit under SA-MP's dialogs and chat, Unity RP's ESC menu and open.mp's browser, and show up in Unity RP admin screenshots, one frame later than before. Off until switched on; /overlayframe again switches it off.",
+                "The overlay host's per-frame work (checking and merging every mod's frame) and the chat gate's hook now run in native code, lib/akacross/core.dll: no Lua runs inside samp.dll's chat handler any more."
+            ]
+        },
+        {
             "version": "1.0.1",
             "changes": [
                 "A shared file is no longer shown as \"modified here\" when it matches the copy another installed mod's release lists for the same version (seen on lib/akacross/mimgui/README.md next to a mod not updated since October 16).",

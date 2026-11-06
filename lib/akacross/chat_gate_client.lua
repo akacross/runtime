@@ -13,13 +13,16 @@
     When the gate cannot take a line, route() returns the mod's own answer,
     so a missing or crashed gate costs the old behaviour. Only pump() (main
     loop) connects: import() mid-dispatch would load the gate mid-line. The
-    gate settles lines in samp.dll's handler (akacross.chat_hook), after
-    every script, and refuses marks when not hooked.
+    gate settles lines in samp.dll's handler (core.dll), after every script,
+    and refuses marks when not hooked.
 ]]
 -- The gate this module import()s, shipped with every mod that requires this
 -- file; the manifest generator reads SHIPS from the source.
 local SHIPS = { 'akacross/chat_gate.lua' } -- luacheck: ignore
-local M = {_VERSION = '0.2.1'}
+local M = {_VERSION = '0.2.2'}
+-- pump() checks a connected gate this often (s): script.find each frame cost
+-- 0.04 ms and 64 KB/s. hide/replace still check before every mark.
+M.RECHECK = 0.5
 M.HOST = 'akacross.chat_gate'
 
 function M.new(env)
@@ -37,7 +40,7 @@ function M.new(env)
         return ok and value or nil
     end
 
-    local api, hostId, hostEpoch, retry, tried = nil, nil, nil, 0, nil
+    local api, hostId, hostEpoch, retry, tried, recheck = nil, nil, nil, 0, nil, 0
     local client = {}
 
     -- A reloaded gate keeps its script id, so the load counter shows whether
@@ -58,7 +61,8 @@ function M.new(env)
 
     --- Connect or reconnect. Call from the main loop, never from an event.
     function client:pump()
-        if live() then return true end
+        if api and clock() < recheck then return true end
+        if live() then recheck = clock() + M.RECHECK; return true end
         local host = find()
         -- A gate that only reloaded is reconnected at once; anything else waits
         -- out the retry.

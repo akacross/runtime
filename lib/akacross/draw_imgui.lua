@@ -15,7 +15,7 @@
     draw"). Metrics differ slightly from GDI's.
 ]]
 
-local M = { _VERSION = '0.3.6' }
+local M = { _VERSION = '0.3.7' }
 -- Logs through akacross.log when it loads, else print.
 local L do
     local ok, logM = pcall(require, 'akacross.log')
@@ -393,9 +393,11 @@ function M.releaseFont(handle)
     return true
 end
 
-function M.describeFont(handle)
+function M.describeFont(handle, into)
     if handle and handle.entry then
-        return {handle.entry.family, handle.entry.configSize, handle.flags}
+        local d = into or {}
+        d[1], d[2], d[3] = handle.entry.family, handle.entry.configSize, handle.flags
+        return d
     end
 end
 

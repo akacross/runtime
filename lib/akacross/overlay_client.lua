@@ -1,13 +1,30 @@
 -- Only numbers and strings cross MoonLoader's Lua states. SHIPS: the host
 -- this module import()s, read from the source by the manifest generator.
 local SHIPS = { 'akacross/overlay_host.lua' } -- luacheck: ignore
-local M = {_VERSION = '0.2.0'}
+local M = {_VERSION = '0.2.2'}
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
     DEFAULT_LOG = (ok and type(logM) == 'table' and logM.scope) and logM.scope('overlays').line or print
 end
 M.HOST = 'akacross.overlay_host'
+-- With a terminate watch, a connected host is looked up again only this often
+-- (seconds): script.find makes a new object a call.
+M.VERIFY = 1
+
+-- Every client in this state, told when a script terminates (weak: a dropped
+-- client is not kept alive). The default watch, for clients without env.watch.
+local watchers = setmetatable({}, {__mode = 'k'})
+local watching = type(addEventHandler) == 'function'
+    and pcall(addEventHandler, 'onScriptTerminate', function(scr)
+        local id = scr and scr.id
+        for fn in pairs(watchers) do fn(id) end
+    end)
+local function defaultWatch(fn)
+    if not watching then return false end
+    watchers[fn] = true
+    return true
+end
 
 -- The flat wire format overlay_queue parses (its comment has the grammar):
 -- cheaper than JSON on both sides. Only a host with `patch` reads it.
@@ -63,6 +80,9 @@ function M.new(name, priority, env)
         return import(getWorkingDirectory() .. '\\lib\\akacross\\overlay_host.lua')
     end
     local log = env.log or DEFAULT_LOG
+    -- watch(fn) -> true when fn(id) will be called as any script terminates.
+    -- A client given its own find and no watch looks the host up every call.
+    local watch = env.watch or (env.find == nil and defaultWatch or nil)
     local reported = false
     local function failed(reason)
         if not reported then
@@ -70,16 +90,27 @@ function M.new(name, priority, env)
             reported = true
         end
     end
-    local api, hostId, retry = nil, nil, 0
+    local api, hostId, retry, verifyAt = nil, nil, 0, -math.huge
     local client = {}
+
+    -- The host terminating drops its proxy before anything can call through it.
+    local function onTerminate(id)
+        if hostId ~= nil and id == hostId then api, hostId = nil, nil end
+    end
+    local watched = watch ~= nil and watch(onTerminate) == true
+    client._onTerminate = onTerminate   -- held: the default watch is weak
 
     function client:ready()
         if not owner then
             if type(thisScript) ~= 'function' then return false end
             owner = thisScript()
         end
+        if api and watched and clock() < verifyAt then return true end
         local host = find()
-        if api and host and host.id == hostId then return true end
+        if api and host and host.id == hostId then
+            verifyAt = clock() + M.VERIFY
+            return true
+        end
         api, hostId = nil, nil
         if clock() < retry then return false end
         retry = clock() + 2
@@ -87,16 +118,19 @@ function M.new(name, priority, env)
         host = find()
         if ok and found and host then
             api, hostId = found, host.id
+            verifyAt = clock() + M.VERIFY
             return true
         end
         failed(ok and (reason or 'owner script not running') or found)
         return false
     end
 
-    --- keep() -> true when the host holds this stream's last submission for
-    --- this frame too. False (no host, an old host, nothing to keep): submit.
-    function client:keep()
-        if not self:ready() then return false end
+    --- keep([checked]) -> true when the host holds this stream's last submission
+    --- for this frame too. False (no host, an old host, nothing to keep): submit.
+    --- `checked`: ready() was true just before, with nothing run in between, so
+    --- the host is not looked up again (script.find makes a new object a call).
+    function client:keep(checked)
+        if not (checked and api) and not self:ready() then return false end
         local fn = api.keep
         if type(fn) ~= 'function' then return false end
         local ok, result = pcall(fn, owner.id, owner.path, name, frame())
@@ -120,6 +154,10 @@ function M.new(name, priority, env)
     -- made a frame different.
     local lastSent, lastBackend
     local perfModule, perfKeys
+
+    --- The list send() compares the next one against: a caller reusing command
+    --- tables must not write into it.
+    function client:last() return lastSent end
 
     local function sameArg(a, b)
         if a == b then return true end

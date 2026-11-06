@@ -16,7 +16,7 @@
     tests pass fakes).
 ]]
 
-local M = { _VERSION = '0.4.2' }
+local M = { _VERSION = '0.4.3' }
 
 -- ---------------------------------------------------------------------------
 -- Natives
@@ -133,10 +133,14 @@ local holders = {}
 -- font handle -> line height, constant for the handle's life.
 local heights = {}
 
--- A serializable font description, never the native handle itself.
-function M.describe(font)
+-- A serializable font description, never the native handle itself; written
+-- into `into` when given.
+function M.describe(font, into)
     local e = holders[font]
-    if e then return {e.name, e.size, e.flags} end
+    if not e then return nil end
+    local d = into or {}
+    d[1], d[2], d[3] = e.name, e.size, e.flags
+    return d
 end
 
 local function keyOf(name, size, flags)

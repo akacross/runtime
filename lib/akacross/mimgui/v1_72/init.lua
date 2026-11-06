@@ -350,7 +350,7 @@ local function ImGuiEnum(name)
 end
 
 --- API ---
-mimgui._VERSION = '1.7.8'  -- 1.7.7: input is routed while a frame is held; 1.7.6: a held frame keeps the pointer and the lock; 1.7.5: on quit no D3D object is released (ImplDX9:Abandon); 1.7.4: no hold until a frame has rendered on a reset device; 1.7.3: CanHold/OnHold - a context whose frames all hold runs no frame; 1.7.2: DeferPresent/RenderForeign, for central window compositing
+mimgui._VERSION = '1.7.9'  -- 1.7.7: input is routed while a frame is held; 1.7.6: a held frame keeps the pointer and the lock; 1.7.5: on quit no D3D object is released (ImplDX9:Abandon); 1.7.4: no hold until a frame has rendered on a reset device; 1.7.3: CanHold/OnHold - a context whose frames all hold runs no frame; 1.7.2: DeferPresent/RenderForeign, for central window compositing
 mimgui._IMGUI_VERSION = '1.72'
 mimgui.DisableInput = false
 
@@ -451,6 +451,25 @@ end
 
 function mimgui.SwitchContext()
     return renderer:SwitchContext()
+end
+
+--[[
+    ForeignTarget() -> what native code needs to draw draw-data with this
+    context's backend, as RenderForeign does: function addresses render
+    (ImGui_ImplDX9_RenderDrawData), getctx / setctx (ig[GS]etCurrentContext)
+    and the d3dctx / hostctx to pass them. nil before init and while lost.
+]]
+function mimgui.ForeignTarget()
+    if not renderer or renderer.lost then return nil end
+    local lib = imgui.lib
+    local function at(p) return tonumber(ffi.cast('uintptr_t', p)) end
+    return {
+        render = at(lib.ImGui_ImplDX9_RenderDrawData),
+        getctx = at(lib.igGetCurrentContext),
+        setctx = at(lib.igSetCurrentContext),
+        d3dctx = at(renderer.d3dcontext),
+        hostctx = at(renderer.context),
+    }
 end
 
 function mimgui.CreateTextureFromFile(path)

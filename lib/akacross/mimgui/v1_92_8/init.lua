@@ -402,7 +402,7 @@ local function ImGuiEnumRemap(prefix, remap)
 end
 
 --- API ---
-mimgui._VERSION = '1.92.8.6'  -- 1.92.8.5: input is routed while a frame is held; 1.92.8.4: a held frame keeps the pointer and the lock; 1.92.8.3: on quit no D3D object is released (ImplDX9:Abandon); 1.92.8.2: no hold until a frame has rendered on a reset device; 1.92.8.1: CanHold/OnHold (see HOLD)
+mimgui._VERSION = '1.92.8.7'  -- 1.92.8.5: input is routed while a frame is held; 1.92.8.4: a held frame keeps the pointer and the lock; 1.92.8.3: on quit no D3D object is released (ImplDX9:Abandon); 1.92.8.2: no hold until a frame has rendered on a reset device; 1.92.8.1: CanHold/OnHold (see HOLD)
 mimgui._IMGUI_VERSION = '1.92.8'
 mimgui.DisableInput = false
 
@@ -627,6 +627,9 @@ end
 function mimgui.SwitchContext()
     return renderer:SwitchContext()
 end
+
+-- ForeignTarget(): nil. core.dll copies and draws 1.72 frames only.
+function mimgui.ForeignTarget() return nil end
 
 function mimgui.CreateTextureFromFile(path)
     return renderer:CreateTextureFromFile(path)

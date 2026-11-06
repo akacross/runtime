@@ -6,7 +6,7 @@ script_properties('work-in-pause')
 
 -- /perf (akacross.perf): first, so it sees this script's waits and handlers. Inert until /perf.
 do local ok, perf = pcall(require, 'akacross.perf'); if ok then perf.setup{env = getfenv(1)} end end
-local _VERSION = '0.7.0'
+local _VERSION = '0.8.0'
 local imgui = require('akacross.mimgui')
 local bit = require('bit')
 local ffi = require('ffi')
@@ -232,6 +232,45 @@ local mergedBox = MERGE and ffi.new('ImDrawData[1]') or nil   -- RenderForeign t
 local merged = mergedBox and mergedBox[0] or nil
 local mergedLists, mergedCap = nil, 0
 local order, orderN = {}, 0
+
+--[[
+    The native core (akacross.core, lib/akacross/core.dll) checks and merges
+    the frames, and with /overlayframe on it copies them and draws them at the
+    end of GTA's next frame instead of at Present: under every Present hook
+    (SA-MP's dialogs, URP's ESC menu, open.mp's browser) and in screenshots,
+    one frame late. Without the DLL (moondev, the host tests) the Lua merge
+    below does the same at Present. 1.72 frames only.
+]]
+local coreLib = nil   -- false: not available
+local function nativeCore()
+    if coreLib == nil then
+        local ok, coreM = pcall(require, 'akacross.core')
+        local lib = ok and coreM.load() or nil
+        coreLib = (lib and MERGE) and lib or false
+    end
+    return coreLib or nil
+end
+local frameWanted, frameInstalled = false, false
+local framePath = getWorkingDirectory() .. '\\config\\akacross\\overlay_frame.txt'
+local function frameReady()
+    if not frameWanted then return false end
+    if frameInstalled then return true end
+    local lib = nativeCore()
+    if not lib then frameWanted = false; log('frame layer: lib/akacross/core.dll is not loaded'); return false end
+    local t = type(imgui.ForeignTarget) == 'function' and imgui.ForeignTarget() or nil
+    if not t then return false end
+    local function p(a) return ffi.cast('void*', a) end
+    local r = lib.AkFrame_Install(0, p(t.render), p(t.getctx), p(t.setctx), p(t.d3dctx), p(t.hostctx))
+    if r ~= 0 then frameWanted = false; log('frame layer: could not hook the end of the frame (' .. tonumber(r) .. ')'); return false end
+    frameInstalled = true
+    return true
+end
+local function frameClear() if frameInstalled then coreLib.AkFrame_Clear() end end
+local function frameOff()
+    if frameInstalled then coreLib.AkFrame_Uninstall() end
+    frameInstalled = false
+end
+
 local function byPaint(a, b)
     local fa, fb = lastFrame[a], lastFrame[b]
     if fa.layer ~= fb.layer then return fa.layer < fb.layer end
@@ -293,6 +332,42 @@ local function renderOneByOne()
     end
 end
 
+-- The native path: ownData, then every current frame in paint order, merged
+-- (and with the frame layer on, queued) in core.dll. A frame on another
+-- display is drawn on its own at Present. false: no DLL, do it in Lua.
+local nativeFrames, nativeRefused, nativeCap = nil, nil, 0
+local function paintNative()
+    local lib = nativeCore()
+    if not lib then return false end
+    local n = orderN + 1
+    if n > nativeCap then
+        nativeCap = math.max(n, nativeCap * 2, 16)
+        nativeFrames = ffi.new('void*[?]', nativeCap)
+        nativeRefused = ffi.new('int[?]', nativeCap)
+    end
+    nativeFrames[0] = ownData ~= nil and ownData or nil
+    for i = 1, orderN do nativeFrames[i] = ffi.cast('void*', lastFrame[order[i]].ptr) end
+    local queued = frameReady() and lib.AkFrame_Submit(nativeFrames, n, nativeRefused) >= 0
+    if not queued then
+        local m = lib.AkMerge(nativeFrames, n, nativeRefused)
+        if m ~= nil then
+            local ok, err = pcall(imgui.RenderForeign, m)
+            if not ok then log(err) end
+        end
+    end
+    for i = 0, orderN do
+        local r = nativeRefused[i]
+        if r == 1 then
+            if i == 0 then ownData = nil; log('skipped our own frame: its lists disagree with its totals')
+            else refuse(order[i], 'its lists disagree with its totals') end
+        elseif r == 2 then
+            local ok, err = pcall(imgui.RenderForeign, nativeFrames[i])
+            if not ok then log(err) end
+        end
+    end
+    return true
+end
+
 local function paintForeign()
     local now = currentFrame()
     for i = orderN, 1, -1 do order[i] = nil end
@@ -301,8 +376,9 @@ local function paintForeign()
         if not live(id, f.path) then lastFrame[id] = nil
         elseif f.at and ((now - f.at) % FRAME_MOD) <= 1 then orderN = orderN + 1; order[orderN] = id end
     end
-    if orderN == 0 and ownData == nil then return end
     if orderN > 1 then table.sort(order, byPaint) end
+    if paintNative() then return end
+    if orderN == 0 and ownData == nil then return end
     if not merged or orderN + (ownData ~= nil and 1 or 0) == 1 then return renderOneByOne() end
 
     local count, idx, vtx, first = 0, 0, 0, nil
@@ -394,10 +470,22 @@ local function ompBrowserOpen()
     local ok, open = pcall(ompBrowser.open)
     return ok and open == true
 end
+-- Unity RP's ESC menu (akacross.urp_menu) stands in for GTA's pause menu.
+-- false = not installed.
+local urpMenu
+local function urpMenuOpen()
+    if urpMenu == nil then
+        local ok, mod = pcall(require, 'akacross.urp_menu')
+        urpMenu = ok and type(mod) == 'table' and type(mod.open) == 'function' and mod or false
+    end
+    if not urpMenu then return false end
+    local ok, open = pcall(urpMenu.open)
+    return ok and open == true
+end
 local function frameCommands()
     local commands = timed('ui:overlay/collect', collectNow)
     -- On pause, suppress buffered HUD data now, not a frame later.
-    if isPauseMenuActive() or ompBrowserOpen() or (isSampAvailable() and
+    if isPauseMenuActive() or urpMenuOpen() or ompBrowserOpen() or (isSampAvailable() and
         (sampIsScoreboardOpen() or sampGetChatDisplayMode() == 0 or isKeyDown(0x79))) then
         commands = EMPTY
     end
@@ -439,7 +527,7 @@ subscription.OnHold = function() pending = nil end
 -- streams. A lost or reset device released every script's ImGui textures,
 -- which stored draw data still points at: forget them all (painting one
 -- crashed d3d9.dll on alt-tab).
-local function forgetFrames() lastFrame = {}; ownData = nil end
+local function forgetFrames() lastFrame = {}; ownData = nil; frameClear() end
 addEventHandler('onD3DDeviceLost', forgetFrames)
 addEventHandler('onD3DDeviceReset', forgetFrames)
 
@@ -550,6 +638,25 @@ function main()
     end
     while not isSampAvailable() do wait(100) end
     sampRegisterChatCommand('overlaylayer', command)
+    do
+        local ff = io.open(framePath, 'r')
+        if ff then frameWanted = ff:read('*l') == 'on'; ff:close() end
+    end
+    -- /overlayframe: mods drawn inside GTA's frame (under every Present hook) or at Present
+    sampRegisterChatCommand('overlayframe', function()
+        frameWanted = not frameWanted
+        if not frameWanted then frameOff() end
+        local dir = getWorkingDirectory() .. '\\config\\akacross'
+        if not doesDirectoryExist(dir) then createDirectory(dir) end
+        local ff = io.open(framePath, 'w')
+        if ff then ff:write(frameWanted and 'on' or 'off'); ff:close() end
+        if frameWanted and not frameReady() then
+            message('frame layer could not start (see logs/akacross.log); mods still draw at Present')
+        else
+            message(frameWanted and 'mods now draw inside the game frame: under SA-MP, URP and open.mp menus, and in screenshots'
+                or 'mods draw at Present again')
+        end
+    end)
     bannerFont = renderCreateFont('Arial', 10, 5)   -- 5 = FCR_BOLD + FCR_BORDER
     -- /layout: every mod's on-screen elements move and resize at once (the
     -- global layout edit). This host flips the switch and draws the banner;
@@ -565,6 +672,8 @@ function main()
 end
 
 function onScriptTerminate(scr, quitGame)
+    -- its draw data may be in the held frame
+    if scr == thisScript() then frameOff() else frameClear() end
     queue:remove(scr.id)
     windows:remove(scr.id)
     toasts:remove(scr.id)

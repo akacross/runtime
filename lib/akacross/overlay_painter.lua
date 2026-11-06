@@ -1,6 +1,6 @@
 -- Resource ownership and replay. The host calls prepare BEFORE NewFrame;
 -- paint runs inside its otherwise empty mimgui frame.
-local M = {_VERSION = '0.4.0'}
+local M = {_VERSION = '0.5.0', MAX_CACHED = 64}
 function M.new(native, im, imgui)
     local backends = {native = native, imgui = im}
     local cache = {}
@@ -111,13 +111,24 @@ function M.new(native, im, imgui)
                 c.prepared = entry
             end
         end
+        -- Unused resources stay loaded: a font or texture that comes back (a
+        -- hit after a quiet spell, a weapon icon) is not loaded again. Past
+        -- MAX_CACHED the least recently used go; a failed load is retried.
+        local kept, idle = 0, nil
         for key, r in pairs(cache) do
-            if r.usedAt ~= stamp then
-                if r.handle ~= nil then
-                    if r.kind == 'font' then r.backend.releaseFont(r.handle)
-                    else r.backend.releaseTexture(r.handle) end
-                end
-                cache[key] = nil
+            if r.handle == nil and r.usedAt ~= stamp then cache[key] = nil
+            else
+                kept = kept + 1
+                if r.usedAt ~= stamp then idle = idle or {}; idle[#idle + 1] = key end
+            end
+        end
+        if idle and kept > M.MAX_CACHED then
+            table.sort(idle, function(a, b) return cache[a].usedAt < cache[b].usedAt end)
+            for i = 1, math.min(#idle, kept - M.MAX_CACHED) do
+                local r = cache[idle[i]]
+                if r.kind == 'font' then r.backend.releaseFont(r.handle)
+                else r.backend.releaseTexture(r.handle) end
+                cache[idle[i]] = nil
             end
         end
         im.prepare()

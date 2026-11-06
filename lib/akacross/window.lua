@@ -43,7 +43,7 @@
 ]]
 
 local window = {}
-window._VERSION = '0.10.6'
+window._VERSION = '0.10.7'
 window.IDLE_HZ = 15   -- an open menu's redraw rate while nobody touches it (spec.idle overrides)
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
@@ -117,13 +117,15 @@ local closers = {}
 local escapeAt = 0
 local ESCAPE_STALE_AFTER = 0.5
 
--- Escape belongs to chat, dialogs, the SAMPFUNCS console and the pause menu
--- first. Guarded: scripts without samp use this module too.
+-- Escape belongs to chat, dialogs, the SAMPFUNCS console, the pause menu and
+-- another program's screen (window.foreignScreen) first. Guarded: scripts
+-- without samp use this module too.
 local function gameOwnsEscape()
     if sampIsChatInputActive and sampIsChatInputActive() then return true end
     if sampIsDialogActive and sampIsDialogActive() then return true end
     if isSampfuncsConsoleActive and isSampfuncsConsoleActive() then return true end
     if isPauseMenuActive and isPauseMenuActive() then return true end
+    if window.foreignScreen() then return true end
     return false
 end
 
@@ -677,19 +679,24 @@ end
 -- visible(name) -> bool. The single predicate behind both render and cursor.
 --[[
     Another program's screen over the game (open.mp's server browser, see
-    akacross.omp_browser): omp-client draws it below MoonLoader and takes the
-    input, so every window counts as hidden meanwhile. `open` is untouched.
-    Resolved on first use; false = not installed.
+    akacross.omp_browser; Unity RP's ESC menu, akacross.urp_menu): it takes
+    the input, so every window counts as hidden meanwhile. `open` is
+    untouched. Resolved on first use; false = not installed.
 ]]
-local ompBrowser
-function window.foreignScreen()
-    if ompBrowser == nil then
-        local ok, mod = pcall(require, 'akacross.omp_browser')
-        ompBrowser = ok and type(mod) == 'table' and type(mod.open) == 'function' and mod or false
+local foreign = {}
+local function foreignOpen(name)
+    local mod = foreign[name]
+    if mod == nil then
+        local ok, m = pcall(require, name)
+        mod = ok and type(m) == 'table' and type(m.open) == 'function' and m or false
+        foreign[name] = mod
     end
-    if not ompBrowser then return false end
-    local ok, open = pcall(ompBrowser.open)
+    if not mod then return false end
+    local ok, open = pcall(mod.open)
     return ok and open == true
+end
+function window.foreignScreen()
+    return foreignOpen('akacross.omp_browser') or foreignOpen('akacross.urp_menu')
 end
 
 function Registry:visible(name)
