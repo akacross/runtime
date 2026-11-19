@@ -4,7 +4,10 @@
     so a click on the top window also lands on the one underneath; the
     overlay host knows which is on top. While `filter(x, y)` says another
     script covers the point, this context gets no buttons, wheel or position
-    (no hover either). nil filter passes everything.
+    (no hover either). nil filter passes everything. `hover(x, y)`, optional,
+    says whether anything of this context can be hovered at the point: false
+    leaves the position alone without asking the filter (buttons and the wheel
+    always ask).
 
     A press keeps its route until release: one this context received keeps
     coming (a drag across another window), one it did not keeps being
@@ -14,12 +17,18 @@
     Data only; the mimgui runtime feeds it and does the ImGui side.
 ]]
 
-local M = { _VERSION = '0.1.3' }
+local M = { _VERSION = '0.1.4' }
 
 -- Win32 message ids. Double-clicks are presses: ImGui treats them as one.
 local DOWN = { [0x201] = 1, [0x203] = 1, [0x204] = 2, [0x206] = 2, [0x207] = 3, [0x209] = 3 }
 local UP   = { [0x202] = 1, [0x205] = 2, [0x208] = 3 }
 local WHEEL = { [0x20A] = true, [0x20E] = true }
+-- What the gate looks at: buttons, the wheel and WM_KILLFOCUS. Any other
+-- message (WM_SETCURSOR on every mouse move, keys) is delivered untouched.
+local GATED = { [0x0008] = true }
+for msg in pairs(DOWN) do GATED[msg] = true end
+for msg in pairs(UP) do GATED[msg] = true end
+for msg in pairs(WHEEL) do GATED[msg] = true end
 -- Virtual keys for the reconcile: left, right, middle.
 M.VK = { 0x01, 0x02, 0x04 }
 
@@ -35,8 +44,8 @@ function M.pointOf(lparam)
     return signed16(lparam % 65536), signed16(math.floor(lparam / 65536))
 end
 
-function M.new(filter)
-    local g = { filter = filter, delivered = {}, withheld = {}, hidden = false }
+function M.new(filter, hover)
+    local g = { filter = filter, hover = hover, delivered = {}, withheld = {}, hidden = false }
 
     local function any(t) return next(t) ~= nil end
 
@@ -44,6 +53,13 @@ function M.new(filter)
         if not g.filter or x == nil then return false end
         local ok, result = pcall(g.filter, x, y)
         return ok and result == true
+    end
+
+    -- A hover that fails asks the filter, as with none.
+    local function hoverable(x, y)
+        if not g.hover then return true end
+        local ok, result = pcall(g.hover, x, y)
+        return not ok or result ~= false
     end
 
     -- message(msg, lparam, cursorX, cursorY) -> deliver? Buttons use lparam's
@@ -88,7 +104,7 @@ function M.new(filter)
         local hide
         if any(self.delivered) then hide = false
         elseif any(self.withheld) then hide = true
-        else hide = covered(cx, cy) end
+        else hide = hoverable(cx, cy) and covered(cx, cy) end
         local restore = self.hidden and not hide
         self.hidden = hide
         return hide, restore
@@ -150,7 +166,7 @@ function M.install(mimgui, dx9, imguiM, imguiVersion)
 
     local deliver = dx9.WindowMessage
     dx9.WindowMessage = function(self, msg, wparam, lparam)
-        if not g.reported then
+        if GATED[msg] and not g.reported then
             local ok, pass = pcall(function()
                 if msg == 0x0008 then g:reset() end   -- WM_KILLFOCUS
                 -- only the wheel reads the cursor position
@@ -185,9 +201,10 @@ function M.install(mimgui, dx9, imguiM, imguiVersion)
         return newFrame(...)
     end
 
-    -- SetMouseFilter(fn): fn(x, y) -> is another script's window on top at this
-    -- client point? nil removes the filter.
-    function mimgui.SetMouseFilter(fn) g.filter = fn end
+    -- SetMouseFilter(fn[, hover]): fn(x, y) -> is another script's window on top
+    -- at this client point? nil removes the filter. hover(x, y) -> can the
+    -- pointer touch anything of this script's there?
+    function mimgui.SetMouseFilter(fn, hover) g.filter, g.hover = fn, hover end
     mimgui._mouseGate = g
     return g
 end

@@ -6,7 +6,7 @@
     every pointer read is guarded and returns zero rather than faulting.
 ]]
 
-local M = { _VERSION = '0.2.1' }
+local M = { _VERSION = '0.3.0' }
 
 -- SA-MP's player pool is [0, 1004). Validate before calling a native: -1 is
 -- truthy, and indexing the pool with it can fault.
@@ -41,11 +41,15 @@ if not okMem then mem = nil end
       BREATH          CPlayerInfo::m_fBreath, 0..39.97
       WANTED_LEVEL    CWanted::m_nWantedLevel, one byte
       PED_WEAPON_SLOT CPed::m_aWeapons; a slot is 0x1C wide, ammo in clip at +0x8
+      TIMESTEP        CTimer::ms_fTimeStep, a float: 1.0 at 50 fps
+      GET_BONE        CPed::GetBonePosition(RwV3d*, uint bone, bool), thiscall
 ]]
 M.ADDR = {
     SPRINT_ENERGY = 0xB7CDB4,
     BREATH        = 0xB7CDE0,
     WANTED_LEVEL  = 0x58DB60,
+    TIMESTEP      = 0xB7CB5C,
+    GET_BONE      = 0x5E4280,
 }
 
 -- The full-scale values of the two floats above.
@@ -94,6 +98,31 @@ function M.ammoInClip(ped, weapon)
     local ok, v = pcall(mem.getint32,
         ptr + PED_WEAPONS_OFFSET + slot * WEAPON_SLOT_SIZE + WEAPON_AMMO_CLIP)
     return (ok and type(v) == 'number') and v or 0
+end
+
+--- This frame's timestep (1.0 at 50 fps): scale a per-frame amount by it to
+--- move the same distance at any frame rate.
+function M.timestep()
+    if not mem then return 1 end
+    local ok, v = pcall(mem.getfloat, M.ADDR.TIMESTEP)
+    return (ok and type(v) == 'number' and v > 0) and v or 1
+end
+
+-- CPed::GetBonePosition through one reused buffer.
+local okFfi, ffi = pcall(require, 'ffi')
+local getBone, boneOut
+
+--- bonePosition(ped, bone) -> x, y, z of a ped's bone (8 is the head), or nil.
+function M.bonePosition(ped, bone)
+    if not okFfi then return nil end
+    if not getBone then
+        getBone = ffi.cast('int (__thiscall*)(void*, float*, int, bool)', M.ADDR.GET_BONE)
+        boneOut = ffi.new('float[3]')
+    end
+    local okPtr, ptr = pcall(getCharPointer, ped)
+    if not okPtr or not ptr or ptr == 0 then return nil end
+    getBone(ffi.cast('void*', ptr), boneOut, bone, true)
+    return boneOut[0], boneOut[1], boneOut[2]
 end
 
 -- ---------------------------------------------------------------------------

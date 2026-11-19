@@ -1,5 +1,5 @@
 local imgui_funcs = {}
-imgui_funcs._VERSION = '0.2.6'
+imgui_funcs._VERSION = '0.2.7'
 imgui_funcs.__index = imgui_funcs
 
 local imgui = require("akacross.mimgui")
@@ -58,6 +58,9 @@ function imgui_funcs.handleWindowDragging(menuId, pos, size, pivot, borderSize, 
 
     return false, pos.x, pos.y
 end
+
+--- A window of this script is being dragged.
+function imgui_funcs.dragging() return currentlyDragging ~= nil end
 
 function imgui_funcs.resetCurrentWindowDragging(menuId)
     if menuId ~= nil and currentlyDragging ~= menuId then return end

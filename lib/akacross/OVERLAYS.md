@@ -67,7 +67,10 @@ installed by the loader asks the owner (`coveredAt`) whether another script's
 window is on top at that point. If it is, that context sees nothing, so
 buttons under the top window cannot be pressed and do not highlight. A press
 keeps its route until it is released, so dragging a window across another
-still works. Without the owner, every message is delivered as before.
+still works. Without the owner, every message is delivered as before. The
+position is asked about only while the pointer can touch something of the
+script's (a pointer up for it, a layout edit, a toast, or one of its windows
+within 16 px); clicks and the wheel always ask.
 
 The windows are drawn in ONE render call (host 0.5.0): with 1.72 draw data the
 owner builds a single `ImDrawData` holding every producer's draw lists - its own
@@ -79,6 +82,29 @@ it still owns its clicks. A frame is painted one more frame after its present
 (dispatch order can put a producer after the owner); every stored frame is
 forgotten on device lost/reset, because its draw data points at textures the
 reset released.
+
+A script that wants no pointer need not tick every frame (mimgui SLEEP, host
+0.9.0): it `stick`s its held frame once, which the owner then paints on every
+frame - renewing its declarations - until the next `present` or a `release`,
+and its updater sleeps until the next redraw is due (at most `app.SLEEP_MS`,
+16 ms). It releases when it has nothing to show. With nothing to show (no
+window visible, no toast or pointer) it looks again every `app.IDLE_MS`
+(33 ms): a tick costs about the same however little it does, so a menu opens,
+or an overlay whose conditions turn true shows, up to two 60 Hz frames late. An older owner has no
+`stick`, and the script holds frame by frame as before. A frame or stream
+already stuck is not stuck, held or kept again (client 0.2.6): nothing crosses
+to the owner until it changes.
+
+A `present` renews the script's window declarations too (host 0.9.3,
+`presentRenews`), so a client tells the owner about a window only when its
+layer, box or visibility changed, and once a second all the same. A script
+whose frames the owner does not take, or an older owner, is told every frame.
+
+Command streams stick the same way (`stickStream` / `releaseStream`): a stuck
+stream's last packet is painted, and kept, until a newer one or a release.
+`akacross.draw` does it for its pass. A producer calling `client:send()` itself
+opts in with `client:sticky(true)`, and must then `releaseStream()` on every
+present it does not draw, or its last packet stays on screen.
 
 ## Integrating another primitive HUD
 

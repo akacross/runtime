@@ -350,7 +350,8 @@ __declspec(dllexport) int __cdecl AkFrame_Install(uintptr_t site, void* render, 
 }
 
 // Nothing drawn, no texture held. Before a device reset (a held DEFAULT-pool
-// texture makes Reset fail) and whenever a script stops.
+// texture makes Reset fail), with every frame it was made from forgotten: a
+// frame submitted again after it may name a texture only these kept.
 __declspec(dllexport) void __cdecl AkFrame_Clear(void) {
     g_frame.armed = false;
     ReleaseHeld(g_frame.held);

@@ -1,6 +1,17 @@
 {
     "entries": [
         {
+            "version": "1.0.3",
+            "changes": [
+                "Mods with nothing on screen sleep instead of redrawing every frame, and the shared overlay asks the host less per frame, so idle mods cost less.",
+                "While editing the layout, only the mod under the pointer redraws at full rate.",
+                "Keybinds: left and right Shift, Ctrl and Alt are separate keys, and a modifier on its own can be a bind.",
+                "Fixed a crash in lua51.dll when the game exits, caused by /perf's background threads.",
+                "akacross mods draw their text with mimgui only. The old font functions stay, so mods built on runtime 1.0.2 (autobind 1.8.32b75, hud 1.4.53, hitinformer 2.1.1, badge 0.4.8) keep working.",
+                "/perf reports say whether /overlayframe was on, and split a mod's frame into more rows."
+            ]
+        },
+        {
             "version": "1.0.2",
             "changes": [
                 "Fonts and images that mods draw through the shared overlay (hud's weapon icons, hitinformer's damage numbers and hitmarkers) stay loaded while they are off screen, so the next time they show the game does not stall loading them again.",

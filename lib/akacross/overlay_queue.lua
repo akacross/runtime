@@ -1,7 +1,7 @@
 -- Data-only, frame-buffered ordering for the central overlay renderer.
-local M = { _VERSION = '0.4.0' }
+local M = { _VERSION = '0.5.2' }
 local MOD = 4294967296
-local arity = {box = 6, boxBorder = 8, texture = 7, textureUV = 11, text = 5}
+local arity = {box = 6, boxBorder = 8, texture = 7, textureUV = 11, text = 5, line = 6, circle = 5}
 local function finite(n)
     return type(n) == 'number' and n == n and math.abs(n) < math.huge
 end
@@ -184,17 +184,37 @@ function M.new()
     end
 
     -- keep(owner, path, name, frame) -> true when the stream's last packet now
-    -- also stands for `frame` (no JSON, no decode). False: submit in full.
+    -- also stands for `frame` (no JSON, no decode). False: submit in full. A
+    -- stuck stream's last packet stands however long ago it came.
     function q:keep(owner, path, name, frame)
         local s = self.streams[owner .. ':' .. name]
         if not s or s.path ~= path then return false end
         local previous = (frame - 1) % MOD
-        local packet = s.frames[frame] or s.frames[previous]
+        local packet = s.frames[frame] or s.frames[previous] or (s.sticky and s.last)
         if not packet then return false end
         s.frames[frame] = packet
         for f in pairs(s.frames) do
             if f ~= frame and f ~= previous then s.frames[f] = nil end
         end
+        return true
+    end
+
+    -- stick(owner, path, name) -> true when the stream's last packet is painted
+    -- from now until release(), each newer packet replacing it: a producer that
+    -- sleeps between recordings (mimgui SLEEP) keeps it once, not per frame.
+    function q:stick(owner, path, name)
+        local s = self.streams[owner .. ':' .. name]
+        if not s or s.path ~= path or not s.last then return false end
+        s.sticky = true
+        return true
+    end
+
+    -- release(owner, path, name): the producer has nothing to draw; the
+    -- stream is dropped now (a sticky one would stay).
+    function q:release(owner, path, name)
+        local key = owner .. ':' .. name
+        local s = self.streams[key]
+        if s and s.path == path then self.streams[key] = nil end
         return true
     end
 
@@ -218,7 +238,7 @@ function M.new()
                 for f in pairs(s.frames) do
                     if f ~= frame and f ~= previous then s.frames[f] = nil end
                 end
-                local packet = s.frames[previous]
+                local packet = s.frames[previous] or (s.sticky and s.last) or nil
                 if packet then
                     count = count + 1
                     local layer = self.priorities[s.name] or packet.priority
@@ -245,7 +265,7 @@ function M.new()
         -- row by identity), merged from each stream's ordered rows.
         local k = 0
         for _, s in pairs(self.streams) do
-            local packet = s.frames[previous]
+            local packet = s.frames[previous] or (s.sticky and s.last) or nil
             if packet and packet.order[1] then
                 k = k + 1
                 heads[k], bases[k], lists[k], at[k] = s, self.priorities[s.name] or packet.priority, packet.order, 1

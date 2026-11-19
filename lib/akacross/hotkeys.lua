@@ -22,7 +22,7 @@
         cfg:load()
         bindSet:repair(cfg, 'keybinds')        -- after load
         bindSet:poll(keyFunctions[, allow])    -- every tick of main()
-        if bindSet:message(msg, wparam) then return end   -- onWindowMessage, first
+        if bindSet:message(msg, wparam, lparam) then return end   -- onWindowMessage, first
         bindSet:render()                       -- the Keybinds (or Interface) tab
         bindSet:reset()                        -- after cfg:reset()
 
@@ -32,7 +32,7 @@
     toggles `menu` (a bool[1]), calls it (a function), or is the mod's own
     `actions.Menu` (`menu = true`).
 ]]
-local M = { _VERSION = '0.2.3' }
+local M = { _VERSION = '0.3.2' }
 -- Logs through akacross.log when it loads, else print.
 local L do
     local ok, logM = pcall(require, 'akacross.log')
@@ -334,17 +334,17 @@ function Set:cancel()
     if type(kb) == 'table' and kb.cancel then kb.cancel() end
 end
 
---- onWindowMessage, FIRST: an armed rebind takes WM_KEYDOWN / WM_SYSKEYDOWN
---- (KEYUP would bind on release) and the message is consumed. Never while
+--- onWindowMessage, FIRST: an armed rebind takes key down and, for a
+--- modifier released by itself, key up. The message is consumed. Never while
 --- chat or a dialog has the keyboard. -> true when taken.
-function Set:message(msg, wparam)
-    if msg ~= 256 and msg ~= 260 then return false end
+function Set:message(msg, wparam, lparam)
+    if msg ~= 256 and msg ~= 260 and msg ~= 257 and msg ~= 261 then return false end
     local kb = package.loaded['akacross.keybinds']
     if type(kb) ~= 'table' or not kb.isCapturing or not kb.isCapturing() then return false end
     if busy('sampIsChatInputActive') or busy('sampIsDialogActive') or busy('isSampfuncsConsoleActive') then
         return false
     end
-    if kb.captureMessage(msg, wparam) then
+    if kb.captureMessage(msg, wparam, lparam) then
         if type(consumeWindowMessage) == 'function' then consumeWindowMessage(true, false) end
         return true
     end
@@ -364,6 +364,60 @@ function Set:label(name)
     if not bind then return '' end
     if type(kb) == 'table' and kb.bindLabel then return kb.bindLabel(bind) end
     return #bind.Keys > 0 and table.concat(bind.Keys, '+') or 'unbound'
+end
+
+-- ---------------------------------------------------------------------------
+-- Held-key repeat
+-- ---------------------------------------------------------------------------
+--[[
+    repeatSteps(key) -> how many steps a held key is worth this frame: one on
+    the press, then after REPEAT_DELAY a slow repeat that ramps to fast over
+    REPEAT_RAMP seconds (small corrections stay precise, long holds cover
+    ground). `key` is a virtual-key code or a list of codes for one action
+    (row and numpad +), sharing one state: pass the same list each call. Call it every frame while it may
+    be held; clearRepeat(key) when polling stops.
+]]
+M.REPEAT_DELAY, M.REPEAT_SLOW, M.REPEAT_FAST = 0.35, 0.11, 0.025
+M.REPEAT_RAMP, M.REPEAT_MAX_STEPS = 1.5, 8
+local repeatState = {}
+
+local function anyDown(key)
+    local isDown = _G.isKeyDown
+    if not isDown then return false end
+    if type(key) ~= 'table' then return isDown(key) end
+    for i = 1, #key do
+        if isDown(key[i]) then return true end
+    end
+    return false
+end
+
+function M.repeatSteps(key, now)
+    if not anyDown(key) then
+        repeatState[key] = nil
+        return 0
+    end
+    now = now or os.clock()
+    local held = repeatState[key]
+    if not held then
+        repeatState[key] = {since = now, nextAt = now + M.REPEAT_DELAY}
+        return 1
+    end
+    if now < held.nextAt then return 0 end
+
+    local ramp = (now - held.since - M.REPEAT_DELAY) / M.REPEAT_RAMP
+    if ramp < 0 then ramp = 0 elseif ramp > 1 then ramp = 1 end
+    local interval = M.REPEAT_SLOW + (M.REPEAT_FAST - M.REPEAT_SLOW) * ramp
+    local steps = 0
+    repeat
+        held.nextAt = held.nextAt + interval
+        steps = steps + 1
+    until held.nextAt > now or steps >= M.REPEAT_MAX_STEPS
+    if held.nextAt <= now then held.nextAt = now + interval end
+    return steps
+end
+
+function M.clearRepeat(key)
+    repeatState[key] = nil
 end
 
 return M

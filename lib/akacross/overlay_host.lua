@@ -6,11 +6,10 @@ script_properties('work-in-pause')
 
 -- /perf (akacross.perf): first, so it sees this script's waits and handlers. Inert until /perf.
 do local ok, perf = pcall(require, 'akacross.perf'); if ok then perf.setup{env = getfenv(1)} end end
-local _VERSION = '0.8.0'
+local _VERSION = '0.10.0'
 local imgui = require('akacross.mimgui')
 local bit = require('bit')
 local ffi = require('ffi')
-local native = require('akacross.draw')
 local im = require('akacross.draw_imgui')
 local queue = require('akacross.overlay_queue').new()
 local windows = require('akacross.overlay_windows').new()
@@ -18,7 +17,7 @@ local toasts = require('akacross.overlay_toasts').new()
 -- One number space and one override table for text and windows, so
 -- /overlaylayer and the saved config reach both.
 windows.priorities = queue.priorities
-local painter = require('akacross.overlay_painter').new(native, im, imgui)
+local painter = require('akacross.overlay_painter').new(im, imgui)
 local memory = require('memory')
 local stopped, prepared = false, {}
 -- stream ("<owner>:<name>") -> {tag -> width drawn}, from the last prepare
@@ -33,9 +32,21 @@ local function log(err)
     -- every call is a failure path (a caught error), whatever its words say
     if hostLog then hostLog.error('%s', tostring(err)) else print('[overlays] ' .. tostring(err)) end
 end
+-- live(id, path): whether that script still runs. script.get makes a new
+-- object a call and this is asked per stream and frame, so a confirmed script
+-- is trusted for LIVE_FOR seconds; onScriptTerminate forgets it at once.
+local LIVE_FOR = 1
+local livePath, liveUntil = {}, {}
 local function live(id, path)
+    local now = os.clock()
+    if livePath[id] == path and now < liveUntil[id] then return true end
     local s = script.get(id)
-    return s ~= nil and s.path == path
+    if s ~= nil and s.path == path then
+        livePath[id], liveUntil[id] = path, now + LIVE_FOR
+        return true
+    end
+    livePath[id] = nil
+    return false
 end
 
 -- Defined above every caller, being a local.
@@ -81,6 +92,24 @@ function EXPORTS.keep(id, path, name, frame)
     return ok and result == true
 end
 
+--- stickStream(id, path, name) -> true when the stream's last packet stands
+--- until releaseStream(), newer packets replacing it (mimgui SLEEP: kept once,
+--- not per frame). False: keep() per frame as before.
+function EXPORTS.stickStream(id, path, name)
+    if stopped or not live(id, path) then return false end
+    local ok, result = pcall(queue.stick, queue, id, path, name)
+    if not ok then log(result) end
+    return ok and result == true
+end
+
+--- releaseStream(id, path, name): nothing to draw; the stream goes now.
+function EXPORTS.releaseStream(id, path, name)
+    if stopped or not live(id, path) then return false end
+    local ok, result = pcall(queue.release, queue, id, path, name)
+    if not ok then log(result) end
+    return ok and result == true
+end
+
 -- The window protocol (see akacross.overlay_windows): say where you are and
 -- what layer you claim, then ask what is on top of you. Numbers and strings
 -- only, which is what crosses Lua states; visible = 0 retires a window at once.
@@ -120,10 +149,11 @@ end
     counters all start at zero and would collapse into script id.
 ]]
 local seqOf, nextSeq = {}, 0
--- Each script's last presented frame: id -> {path, layer, ptr, at}, painted
--- while `at` (the game frame it was presented or held in) is this frame or the
--- one before: onD3DPresent order is not fixed, and a producer rendering at its
--- refresh rate may present after this paint.
+-- Each script's last presented frame: id -> {path, layer, ptr, at, sticky},
+-- painted while `at` (the game frame it was presented or held in) is this
+-- frame or the one before: onD3DPresent order is not fixed, and a producer
+-- rendering at its refresh rate may present after this paint. A sticky frame
+-- (stick) is painted until the next present or release.
 local lastFrame = {}
 local FRAME_MOD = 4294967296
 local function current(f) return f.at and ((currentFrame() - f.at) % FRAME_MOD) <= 1 end
@@ -139,10 +169,17 @@ function EXPORTS.present(id, path, layer, ptr, imguiVersion)
     -- the producer draws locally.
     if (imguiVersion or '1.72') ~= (imgui._IMGUI_VERSION or '1.72')
        or type(imgui.RenderForeign) ~= 'function' then return false end
-    lastFrame[id] = {path = path, layer = layer, ptr = ptr, at = currentFrame()}
+    local at = currentFrame()
+    lastFrame[id] = {path = path, layer = layer, ptr = ptr, at = at}
     paintedLayer[id] = layer
+    -- painted, so its windows are still where it declared them
+    windows:touch(id, at)
     return true
 end
+
+--- A present renews the script's declarations: a client declares a window
+--- only when something about it changed (asked through client:supports).
+function EXPORTS.presentRenews() return true end
 
 -- hold(id, path) -> true when this script's last frame is painted again this
 -- frame (mimgui HOLD: the producer built no frame, so its draw data is still
@@ -155,6 +192,24 @@ function EXPORTS.hold(id, path)
     paintedLayer[id] = entry.layer
     -- still on screen, so still there for clicks and cover (overlay_windows)
     windows:touch(id, entry.at)
+    return true
+end
+
+-- stick(id, path) -> true when this script's last frame is painted on every
+-- frame from now until it presents again or releases: a producer that sleeps
+-- between redraws (mimgui SLEEP) holds once, not on every frame.
+function EXPORTS.stick(id, path)
+    if not EXPORTS.hold(id, path) then return false end
+    lastFrame[id].sticky = true
+    return true
+end
+
+-- release(id, path): this script has nothing to show; stop painting its last
+-- frame now (a sticky one would stay).
+function EXPORTS.release(id, path)
+    if stopped or not live(id, path) then return false end
+    local entry = lastFrame[id]
+    if entry and entry.path == path then lastFrame[id] = nil end
     return true
 end
 
@@ -251,6 +306,7 @@ local function nativeCore()
     return coreLib or nil
 end
 local frameWanted, frameInstalled = false, false
+local frameQueued = false   -- the last composite went to the frame layer
 local framePath = getWorkingDirectory() .. '\\config\\akacross\\overlay_frame.txt'
 local function frameReady()
     if not frameWanted then return false end
@@ -348,6 +404,7 @@ local function paintNative()
     nativeFrames[0] = ownData ~= nil and ownData or nil
     for i = 1, orderN do nativeFrames[i] = ffi.cast('void*', lastFrame[order[i]].ptr) end
     local queued = frameReady() and lib.AkFrame_Submit(nativeFrames, n, nativeRefused) >= 0
+    frameQueued = queued
     if not queued then
         local m = lib.AkMerge(nativeFrames, n, nativeRefused)
         if m ~= nil then
@@ -374,7 +431,11 @@ local function paintForeign()
     orderN = 0
     for id, f in pairs(lastFrame) do
         if not live(id, f.path) then lastFrame[id] = nil
-        elseif f.at and ((now - f.at) % FRAME_MOD) <= 1 then orderN = orderN + 1; order[orderN] = id end
+        elseif f.sticky or (f.at and ((now - f.at) % FRAME_MOD) <= 1) then
+            -- a sticky frame is renewed by its paint, as a hold would
+            if f.sticky and f.at ~= now then f.at = now; windows:touch(id, now) end
+            orderN = orderN + 1; order[orderN] = id
+        end
     end
     if orderN > 1 then table.sort(order, byPaint) end
     if paintNative() then return end
@@ -454,8 +515,32 @@ local function collectNow()
     end
     return result
 end
+local layoutOk, layoutM = pcall(require, 'akacross.window')
+if not layoutOk or type(layoutM) ~= 'table' or not layoutM.globalEditing then layoutM = nil end
+-- The /layout banner, over every window. bannerShown is what the last built
+-- frame drew, so a held frame never keeps a stale banner.
+local bannerFont, bannerShown = nil, false
+local BANNER = 'EDITING LAYOUT  -  drag to move, scroll to resize  -  Escape or /layout to finish'
+local function bannerWanted() return layoutM ~= nil and layoutM.globalEditing() == true end
+local function paintBanner()
+    bannerShown = bannerWanted()
+    if not bannerShown then return end
+    bannerFont = bannerFont or im.acquireFont('Arial', 10, 5)   -- 5 = BOLD + BORDER
+    local w, h = im.measure(bannerFont, BANNER), im.height(bannerFont)
+    if h <= 0 then return end
+    local x, y = math.floor((getScreenResolution() - w) / 2), 10
+    im.withDrawList(imgui.GetForegroundDrawList(), function()
+        im.box(x - 12, y - 6, w + 24, h + 12, 0xE0141820)
+        im.box(x - 12, y + h + 6, w + 24, 2, 0xFFF2B82E)
+        im.text(bannerFont, BANNER, x, y, 0xFFF2B82E)
+    end)
+end
+
 local function prepareNow(commands) return painter:prepare(commands) end
-local function paintNow() painter:paint(prepared) end
+local function paintNow()
+    painter:paint(prepared)
+    paintBanner()
+end
 
 local EMPTY = {}
 -- open.mp's in-game server browser (akacross.omp_browser) takes the screen like
@@ -495,7 +580,7 @@ end
 -- HOLD for our own frame: the streams are collected in CanHold, and when the
 -- list is the one painted last frame (overlay_queue returns the same table)
 -- nothing is built and the composite redraws the last data. Never while a
--- glyph waits for the atlas, for a native-only frame, or before our frame was
+-- glyph waits for the atlas, or before our frame was
 -- deferred once.
 local pending, pendingFrame, paintedCommands, paintedHoldable = nil, nil, nil, false
 local function atlasPending() return type(im.pending) == 'function' and im.pending() end
@@ -509,7 +594,7 @@ local subscription = imgui.OnFrame(function() return not stopped end, function()
     if not ok then log(result) end
     measuredWidths = ok and widths or measuredWidths
     paintedCommands = commands
-    paintedHoldable = ok and (#prepared == 0 or prepared[1].backend == 'imgui') or false
+    paintedHoldable = ok
 end, function()
     local ok, err = pcall(timed, 'ui:overlay/paint', paintNow)
     if not ok then log(err) end
@@ -520,6 +605,7 @@ subscription.CanHold = function()
     if stopped or ownData == nil then return false end
     pending, pendingFrame = frameCommands(), currentFrame()
     return pending == paintedCommands and paintedHoldable and not atlasPending()
+        and bannerWanted() == bannerShown
 end
 subscription.OnHold = function() pending = nil end
 
@@ -531,26 +617,15 @@ local function forgetFrames() lastFrame = {}; ownData = nil; frameClear() end
 addEventHandler('onD3DDeviceLost', forgetFrames)
 addEventHandler('onD3DDeviceReset', forgetFrames)
 
-local layoutOk, layoutM = pcall(require, 'akacross.window')
-if not layoutOk or type(layoutM) ~= 'table' or not layoutM.globalEditing then layoutM = nil end
-local bannerFont = nil
-local BANNER = 'EDITING LAYOUT  -  drag to move, scroll to resize  -  Escape or /layout to finish'
-local function paintBanner()
-    if not bannerFont or not layoutM or not layoutM.globalEditing() then return end
-    local sw = getScreenResolution()
-    local w, h = renderGetFontDrawTextLength(bannerFont, BANNER), renderGetFontDrawHeight(bannerFont)
-    local x, y = math.floor((sw - w) / 2), 10
-    renderDrawBox(x - 12, y - 6, w + 24, h + 12, 0xE0141820)
-    renderDrawBox(x - 12, y + h + 6, w + 24, 2, 0xFFF2B82E)
-    renderFontDrawText(bannerFont, BANNER, x, y, 0xFFF2B82E)
-end
-
 addEventHandler('onD3DPresent', function()
     if stopped then return end
     local ok, err = pcall(timed, 'ui:overlay/composite', paintForeign)
     if not ok then log(err) end
-    local okB, errB = pcall(paintBanner)
-    if not okB then log(errB) end
+    -- /perf: which way it went (with the frame layer the render is in no row)
+    if perfOk and perfM.on then
+        local t0, m0 = perfM.begin()
+        perfM.finish(frameQueued and 'ui:overlay/changed frame layer on' or 'ui:overlay/changed frame layer off', t0, m0, true)
+    end
 end)
 
 local function message(text)
@@ -657,7 +732,6 @@ function main()
                 or 'mods draw at Present again')
         end
     end)
-    bannerFont = renderCreateFont('Arial', 10, 5)   -- 5 = FCR_BOLD + FCR_BORDER
     -- /layout: every mod's on-screen elements move and resize at once (the
     -- global layout edit). This host flips the switch and draws the banner;
     -- Escape, /layout or a mod's Done button end it.
@@ -672,8 +746,11 @@ function main()
 end
 
 function onScriptTerminate(scr, quitGame)
-    -- its draw data may be in the held frame
-    if scr == thisScript() then frameOff() else frameClear() end
+    -- Another script's stop keeps the frame layer's references: its copy
+    -- does not point into the stopped script, and another script's held
+    -- frame may name a texture only those references keep alive.
+    if scr == thisScript() then frameOff() end
+    livePath[scr.id] = nil
     queue:remove(scr.id)
     windows:remove(scr.id)
     toasts:remove(scr.id)
@@ -686,7 +763,10 @@ function onScriptTerminate(scr, quitGame)
         if not quitGame and imgui.IsInitialized() then
             local previous = imgui.GetCurrentContext()
             imgui.SwitchContext()
-            local ok, err = pcall(function() painter:release() end)
+            local ok, err = pcall(function()
+                painter:release()
+                if bannerFont then im.releaseFont(bannerFont); bannerFont = nil end
+            end)
             imgui.SetCurrentContext(previous)
             if not ok then log(err) end
         end

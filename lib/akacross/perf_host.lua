@@ -22,7 +22,7 @@
 script_name('akacross.perf_host')
 script_version('0.5.0')
 script_properties('work-in-pause')
-local _VERSION = '0.5.0'
+local _VERSION = '0.6.0'
 
 local perf = require('akacross.perf')
 local now = perf.now
@@ -79,11 +79,13 @@ end
 local frames = {count = 0, sumMs = 0, worst = 0, last = nil, windowAt = 0,
                 fps = 0, avgMs = 0, worstMs = 0}
 
--- every frame presented since the run started (or was reset)
+-- every frame presented since the run started (or was reset); worstAt is the
+-- clock time of the worst one
 local runFrames = {count = 0, sumMs = 0, worst = 0, startedAt = 0}
 local function startRun()
     reports, totals = {}, {}
     runFrames.count, runFrames.sumMs, runFrames.worst, runFrames.startedAt = 0, 0, 0, now()
+    runFrames.worstAt = nil
 end
 
 local function onPresentTick()
@@ -96,7 +98,7 @@ local function onPresentTick()
         if run ~= 0 then
             runFrames.count = runFrames.count + 1
             runFrames.sumMs = runFrames.sumMs + dt
-            if dt > runFrames.worst then runFrames.worst = dt end
+            if dt > runFrames.worst then runFrames.worst, runFrames.worstAt = dt, os.date('%H:%M:%S') end
         end
     end
     frames.last = t
@@ -118,7 +120,7 @@ end
 local function runFrame()
     if runFrames.count == 0 or runFrames.sumMs <= 0 then return nil end
     return {fps = runFrames.count * 1000 / runFrames.sumMs, ms = runFrames.sumMs / runFrames.count,
-        worst = runFrames.worst, seconds = (now() - runFrames.startedAt) / 1000}
+        worst = runFrames.worst, worstAt = runFrames.worstAt, seconds = (now() - runFrames.startedAt) / 1000}
 end
 
 local function summarize(whole)
@@ -137,7 +139,8 @@ local function summarize(whole)
                     if rmax > worst then worst = rmax end
                 end
                 rows[#rows + 1] = {key = label(tostring(key)), msPerFrame = rms * perSec / fps,
-                    calls = calls * perSec, max = rmax, kbPerSec = rkb * perSec, nested = nested}
+                    calls = calls * perSec, max = rmax, kbPerSec = rkb * perSec, nested = nested,
+                    maxAt = wholeRun and row[7] or nil}
             end
             table.sort(rows, function(a, b) return a.msPerFrame > b.msPerFrame end)
             local mod = {name = name, msPerFrame = ms * perSec / fps, worst = worst,
@@ -150,6 +153,7 @@ local function summarize(whole)
     table.sort(out.mods, function(a, b) return a.msPerFrame > b.msPerFrame end)
     if wholeRun then
         out.fps, out.frameMs, out.worstFrameMs, out.seconds = wholeRun.fps, wholeRun.ms, wholeRun.worst, wholeRun.seconds
+        out.worstFrameAt = wholeRun.worstAt
         out.lastFps, out.lastMs = frames.fps, frames.avgMs
     else
         out.fps, out.frameMs, out.worstFrameMs = frames.fps, frames.avgMs, frames.worstMs
@@ -159,10 +163,31 @@ end
 
 local function share(ms, frameMs) return frameMs > 0 and ms / frameMs * 100 or 0 end
 
+-- A call at least this long is a visible hitch: the report says when it was.
+local HITCH_MS = 5
+
+-- The overlay host's rows say which way it drew: the composite row only means
+-- the render with the frame layer off.
+local function frameLayerLine(s)
+    local on, off = 0, 0
+    for _, m in ipairs(s.mods) do
+        for _, r in ipairs(m.sections) do
+            if r.key == 'ui:overlay/changed frame layer on' then on = r.calls
+            elseif r.key == 'ui:overlay/changed frame layer off' then off = r.calls end
+        end
+    end
+    if on + off <= 0 then return nil end
+    local part = on / (on + off)
+    if part >= 0.995 then return 'overlay frame layer: on - the composite row is only the submit, the render is in no row' end
+    if part <= 0.005 then return 'overlay frame layer: off - the composite row includes the render' end
+    return ('overlay frame layer: on for %d%% of the run - its composite row mixes both'):format(part * 100 + 0.5)
+end
+
 local function reportLines(s, sectionsPerMod, maxMods)
     local lines = {}
-    lines[#lines + 1] = ('frame %.2f ms avg, %.2f ms worst, %.0f fps | instrumented %.2f ms/frame (%.1f%%), %.0f KB/s allocated')
-        :format(s.frameMs, s.worstFrameMs, s.fps, s.totalMsPerFrame, share(s.totalMsPerFrame, s.frameMs), s.totalKbPerSec)
+    lines[#lines + 1] = ('frame %.2f ms avg, %.2f ms worst%s, %.0f fps | instrumented %.2f ms/frame (%.1f%%), %.0f KB/s allocated')
+        :format(s.frameMs, s.worstFrameMs, s.worstFrameAt and (' at ' .. s.worstFrameAt) or '', s.fps,
+            s.totalMsPerFrame, share(s.totalMsPerFrame, s.frameMs), s.totalKbPerSec)
     if s.seconds then
         lines[#lines + 1] = ('the whole run: %.1f s (the last second alone: %.2f ms, %.0f fps)')
             :format(s.seconds, s.lastMs or 0, s.lastFps or 0)
@@ -171,6 +196,8 @@ local function reportLines(s, sectionsPerMod, maxMods)
         lines[#lines + 1] = ('before /perf: %.2f ms, %.0f fps - so the profiler adds ~%.2f ms (overlay %s)')
             :format(offFrame.ms, offFrame.fps, s.frameMs - offFrame.ms, overlayOn and 'on' or 'off')
     end
+    local frameLayer = s.seconds and frameLayerLine(s)
+    if frameLayer then lines[#lines + 1] = frameLayer end
     lines[#lines + 1] = ('%-16s %8s %6s %8s %9s %9s'):format('script', 'ms/frame', '%', 'worst', 'KB/s', 'heap KB')
     for n, m in ipairs(s.mods) do
         if maxMods and n > maxMods then break end
@@ -179,13 +206,15 @@ local function reportLines(s, sectionsPerMod, maxMods)
         local shown, idle = 0, 0
         for _, r in ipairs(m.sections) do
             -- Rows that cost nothing measurable are counted, not listed;
-            -- "/changed ..." rows are counts and always listed.
-            if r.msPerFrame < 0.0005 and r.kbPerSec < 0.05 and not r.key:find('/changed ', 1, true) then
+            -- "/changed ..." and "/awake: ..." rows are counts and always listed.
+            if r.msPerFrame < 0.0005 and r.kbPerSec < 0.05 and not r.key:find('/changed ', 1, true)
+               and not r.key:find('/awake: ', 1, true) then
                 idle = idle + 1
             elseif shown < sectionsPerMod then
                 shown = shown + 1
-                lines[#lines + 1] = ('  %s%-46s %8.3f ms/f %7.2f worst %8.1f KB/s %7.1f/s')
-                    :format(r.nested and '. ' or '', r.key:sub(1, r.nested and 44 or 46), r.msPerFrame, r.max, r.kbPerSec, r.calls)
+                lines[#lines + 1] = ('  %s%-46s %8.3f ms/f %7.2f worst %8.1f KB/s %7.1f/s%s')
+                    :format(r.nested and '. ' or '', r.key:sub(1, r.nested and 44 or 46), r.msPerFrame, r.max, r.kbPerSec, r.calls,
+                        r.maxAt and r.max >= HITCH_MS and ('  worst at ' .. r.maxAt) or '')
             end
         end
         if idle > 0 and sectionsPerMod == math.huge then
@@ -213,7 +242,7 @@ end
 EXPORTS = {}
 
 -- Add one second's rows to the run: times, calls and allocation sum; the worst
--- call is the worst of any second.
+-- call is the worst of any second, [7] the clock time that second came in.
 local function accumulate(name, span, heap, rows)
     local tot = totals[name]
     if not tot then tot = {span = 0, heap = 0, byKey = {}, list = {}}; totals[name] = tot end
@@ -229,7 +258,7 @@ local function accumulate(name, span, heap, rows)
         acc[2] = acc[2] + (tonumber(row[2]) or 0)
         acc[3] = acc[3] + (tonumber(row[3]) or 0)
         local rmax = tonumber(row[4]) or 0
-        if rmax > acc[4] then acc[4] = rmax end
+        if rmax > acc[4] then acc[4], acc[7] = rmax, os.date('%H:%M:%S') end
         acc[5] = acc[5] + (tonumber(row[5]) or 0)
     end
 end
@@ -254,31 +283,36 @@ local font
 local OVERLAY_X, OVERLAY_Y = 12, 240
 local COLOR_TEXT, COLOR_DIM, COLOR_BG = 0xFFE0E0E0, 0xFF9A9A9A, 0xB0101010
 
+-- Drawn by mimgui (akacross.draw), in this script's own frame.
+local drawOk, drawM = pcall(require, 'akacross.draw')
+if not drawOk then log('error', 'overlay unavailable: %s', tostring(drawM)); drawM = nil end
+
 local function drawOverlay()
     if run == 0 or not overlayOn or not font then return end
-    local s = summarize()
-    local lines = reportLines(s, 1, OVERLAY_SCRIPTS)
-    local lineH = renderGetFontDrawHeight(font) + 1
-    local width = 0
-    for _, line in ipairs(lines) do
-        local w = renderGetFontDrawTextLength(font, line)
-        if w > width then width = w end
-    end
-    renderDrawBox(OVERLAY_X - 6, OVERLAY_Y - 4, width + 12, #lines * lineH + 8, COLOR_BG)
-    for i, line in ipairs(lines) do
-        local dim = line:sub(1, 2) == '  '
-        renderFontDrawText(font, line, OVERLAY_X, OVERLAY_Y + (i - 1) * lineH, dim and COLOR_DIM or COLOR_TEXT)
-    end
-end
-
-function onD3DPresent()
-    onPresentTick()
-    local ok, err = pcall(drawOverlay)
+    local ok, err = pcall(function()
+        local s = summarize()
+        local lines = reportLines(s, 1, OVERLAY_SCRIPTS)
+        local lineH = drawM.height(font) + 1
+        local width = 0
+        for _, line in ipairs(lines) do
+            local w = drawM.measure(font, line)
+            if w > width then width = w end
+        end
+        drawM.box(OVERLAY_X - 6, OVERLAY_Y - 4, width + 12, #lines * lineH + 8, COLOR_BG)
+        for i, line in ipairs(lines) do
+            local dim = line:sub(1, 2) == '  '
+            drawM.text(font, line, OVERLAY_X, OVERLAY_Y + (i - 1) * lineH, dim and COLOR_DIM or COLOR_TEXT)
+        end
+    end)
     if not ok then
         log('error', 'overlay: %s', tostring(err))
         run = 0
         setFlag(0)
     end
+end
+
+function onD3DPresent()
+    onPresentTick()
 end
 
 -- ----------------------------------------------------------------- command
@@ -382,6 +416,16 @@ end
 _archivePass = archivePass   -- test seams (this script's own globals)
 _command, _summarize, _reportLines, _onPresent = command, summarize, reportLines, onPresentTick
 
+-- lua_thread.create keeps the calling coroutine's lua_State and unrefs through
+-- it when the thread is collected; the body holds the creator so it outlives it
+local function thread(fn, ...)
+    local creator = coroutine.running()
+    return lua_thread.create(function(...)
+        local _ = creator
+        return fn(...)
+    end, ...)
+end
+
 local function archiveErrors()
     local dir = getWorkingDirectory()
     local st = {offset = 0, recent = {}, capturing = false}
@@ -393,13 +437,16 @@ end
 
 function main()
     setFlag(0)   -- a fresh host is a fresh session: nothing collects until /perf
-    lua_thread.create(function()
+    thread(function()
         local ok, err = pcall(archiveErrors)
         if not ok then log('warn', 'error archive stopped: %s', tostring(err)) end
     end)
     if not isSampLoaded() then return end
     while not isSampAvailable() do wait(100) end
-    font = renderCreateFont('Consolas', 8, 4)   -- 4 = FCR_BORDER
+    if drawM then
+        font = drawM.acquireFont('Consolas', 8, 4)   -- 4 = BORDER
+        drawM.attach(drawOverlay, function() return run ~= 0 and overlayOn end)
+    end
     local register = cmdM and cmdM.register or sampRegisterChatCommand
     register('perf', function(params)
         local ok, err = pcall(command, params)
@@ -458,10 +505,15 @@ function onScriptTerminate(scr, quitGame)
         local okName, name = pcall(function() return scr.name end)
         local okPath, path = pcall(function() return scr.path end)
         if okName and okPath and type(name) == 'string' and type(path) == 'string' then
-            lua_thread.create(restartIfResumeDeath, name, path)
+            thread(restartIfResumeDeath, name, path)
         end
         return
     end
     setFlag(0)   -- clients stop collecting within half a second
     if cmdM then pcall(cmdM.release, quitGame) end
+    if drawM then
+        pcall(drawM.detach)
+        if font and not quitGame then pcall(drawM.releaseFont, font) end
+        font = nil
+    end
 end

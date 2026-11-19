@@ -1,7 +1,7 @@
 -- Only numbers and strings cross MoonLoader's Lua states. SHIPS: the host
 -- this module import()s, read from the source by the manifest generator.
 local SHIPS = { 'akacross/overlay_host.lua' } -- luacheck: ignore
-local M = {_VERSION = '0.2.2'}
+local M = {_VERSION = '0.2.7'}
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -25,6 +25,14 @@ local function defaultWatch(fn)
     watchers[fn] = true
     return true
 end
+
+-- The host each script's last window frame is stuck on (script id -> host id):
+-- the host keeps one frame per script, whichever client presented it.
+local frameStuck = {}
+-- The host that took each script's last present (script id -> host id).
+local presentedOn = {}
+-- An unchanged window is declared again this often (seconds) all the same.
+M.REDECLARE = 1
 
 -- The flat wire format overlay_queue parses (its comment has the grammar):
 -- cheaper than JSON on both sides. Only a host with `patch` reads it.
@@ -91,6 +99,9 @@ function M.new(name, priority, env)
         end
     end
     local api, hostId, retry, verifyAt = nil, nil, 0, -math.huge
+    -- stuckOn: the host this stream is stuck on. Asking again changes nothing
+    -- there (frameStuck is the same for the script's window frame).
+    local sticky, stuckOn = false, nil
     local client = {}
 
     -- The host terminating drops its proxy before anything can call through it.
@@ -141,7 +152,53 @@ function M.new(name, priority, env)
     --- (mimgui HOLD). False: render.
     function client:hold()
         if not self:ready() then return false end
+        if frameStuck[owner.id] == hostId then return true end
         local fn = api.hold
+        if type(fn) ~= 'function' then return false end
+        local ok, result = pcall(fn, owner.id, owner.path)
+        return ok and result == true
+    end
+
+    --- stick() -> true when the host paints this script's last window frame on
+    --- every frame until the next present or release() (mimgui SLEEP). False:
+    --- no host, or one too old: hold() on every frame instead.
+    function client:stick()
+        if not self:ready() then return false end
+        if frameStuck[owner.id] == hostId then return true end
+        local fn = api.stick
+        if type(fn) ~= 'function' then return false end
+        local ok, result = pcall(fn, owner.id, owner.path)
+        frameStuck[owner.id] = ok and result == true and hostId or nil
+        return frameStuck[owner.id] ~= nil
+    end
+
+    --- stickStream() -> true when the host paints this stream's last packet
+    --- until releaseStream(), newer ones replacing it. False: keep() per frame.
+    function client:stickStream()
+        if not self:ready() then return false end
+        if stuckOn == hostId then return true end
+        local fn = api.stickStream
+        if type(fn) ~= 'function' then return false end
+        local ok, result = pcall(fn, owner.id, owner.path, name)
+        stuckOn = ok and result == true and hostId or nil
+        return stuckOn ~= nil
+    end
+
+    --- releaseStream(): nothing to draw; the host drops this stream now.
+    function client:releaseStream()
+        stuckOn = nil
+        if not self:ready() then return false end
+        local fn = api.releaseStream
+        if type(fn) ~= 'function' then return false end
+        local ok, result = pcall(fn, owner.id, owner.path, name)
+        return ok and result == true
+    end
+
+    --- release(): nothing to show; the host stops painting the last frame.
+    function client:release()
+        if owner then frameStuck[owner.id] = nil end
+        if not self:ready() then return false end
+        local fn = api.release
         if type(fn) ~= 'function' then return false end
         local ok, result = pcall(fn, owner.id, owner.path)
         return ok and result == true
@@ -158,6 +215,14 @@ function M.new(name, priority, env)
     --- The list send() compares the next one against: a caller reusing command
     --- tables must not write into it.
     function client:last() return lastSent end
+
+    --- sticky(on): a producer that calls releaseStream() whenever it stops
+    --- sending lets send() stick an unchanged stream once instead of keeping it
+    --- on every frame (/perf row ui:<name>/stuck).
+    function client:sticky(on)
+        sticky = on == true
+        if not sticky and stuckOn then self:releaseStream() end
+    end
 
     local function sameArg(a, b)
         if a == b then return true end
@@ -216,9 +281,18 @@ function M.new(name, priority, env)
         local t0, m0
         if perfModule and perfModule.on then t0, m0 = perfModule.begin() end
         local n = lastSent and lastBackend == backend and changes(lastSent, commands) or nil
-        if n == 0 and self:keep() then
-            if t0 then row('kept', t0, m0) end
-            return true
+        if n == 0 then
+            if stuckOn and self:ready() and hostId == stuckOn then
+                if t0 then row('stuck', t0, m0) end
+                return true
+            end
+            stuckOn = nil
+            local stuck = sticky and self:stickStream()
+            if stuck or self:keep() then
+                if stuck then stuckOn = hostId end
+                if t0 then row('kept', t0, m0) end
+                return true
+            end
         end
         if t0 then
             local t1, m1 = perfModule.begin()
@@ -230,7 +304,7 @@ function M.new(name, priority, env)
             if t0 then row('sent', t0, m0) end
             return true
         end
-        lastSent = nil
+        lastSent, stuckOn = nil, nil
         return false
     end
 
@@ -273,19 +347,34 @@ function M.new(name, priority, env)
     -- Window layering: windows draw themselves; the host only arbitrates (see
     -- akacross.overlay_windows). declare(stream, layer, rect, visible), rect
     -- {x, y, w, h}; visible = false the frame it closes retires it at once.
+    local NO_RECT = {x = 0, y = 0, w = 0, h = 0}
+    -- What the host was last told per stream. A host whose presents renew the
+    -- declarations (presentRenews) is told again only what changed, while it
+    -- takes this script's frames.
+    local declared = {}
     function client:declare(stream, layer, rect, visible)
         if not self:ready() then return false end
-        local r = rect or {x = 0, y = 0, w = 0, h = 0}
-        local ok, result = pcall(function()
-            return api.declare(owner.id, owner.path, stream, frame(), layer,
-                r.x, r.y, r.w, r.h, visible and 1 or 0)
-        end)
+        local r = rect or NO_RECT
+        local v = visible and 1 or 0
+        local d, now = declared[stream], clock()
+        if d and d.host == hostId and d.layer == layer and d.v == v
+           and d.x == r.x and d.y == r.y and d.w == r.w and d.h == r.h
+           and now >= d.at and now - d.at < M.REDECLARE
+           and presentedOn[owner.id] == hostId and type(api.presentRenews) == 'function' then
+            return true
+        end
+        local ok, result = pcall(api.declare, owner.id, owner.path, stream, frame(), layer,
+            r.x, r.y, r.w, r.h, v)
         if not ok or result ~= true then
+            declared[stream] = nil
             api, hostId = nil, nil
             retry = clock() + 2
             failed(ok and 'declaration rejected' or result)
             return false
         end
+        if not d then d = {}; declared[stream] = d end
+        d.host, d.layer, d.v, d.at = hostId, layer, v, now
+        d.x, d.y, d.w, d.h = r.x, r.y, r.w, r.h
         return true
     end
 
@@ -303,10 +392,13 @@ function M.new(name, priority, env)
     --- Hand this script's finished frame to the host. `ptr` is an ImDrawData*
     --- as an integer, valid for this present only.
     function client:present(layer, ptr, imguiVersion)
-        if not api then return false end
-        local ok, result = pcall(function()
-            return api.present(owner.id, owner.path, layer, ptr, imguiVersion)
-        end)
+        if owner then frameStuck[owner.id] = nil end   -- a new frame replaces the stuck one
+        if not api then
+            if owner then presentedOn[owner.id] = nil end
+            return false
+        end
+        local ok, result = pcall(api.present, owner.id, owner.path, layer, ptr, imguiVersion)
+        presentedOn[owner.id] = ok and result == true and hostId or nil
         return ok and result == true
     end
 

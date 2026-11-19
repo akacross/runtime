@@ -614,6 +614,7 @@ local function AttachCursor(cursorM, tag, available)
         cursor = true,
         input = true,
         lock = false,
+        quiet = true,   -- only with a modal up, which akacross.window sees
     })
 end
 
@@ -625,7 +626,7 @@ local function ModalNotification(title, text, button, style, duration)
     return AddModalNotification(title, text, button, style, duration)
 end
 
-M._VERSION = "2.1.1"
+M._VERSION = "2.1.2"
 M.Initialize = Initialize
 M.Notification = Notification
 M.ModalNotification = ModalNotification

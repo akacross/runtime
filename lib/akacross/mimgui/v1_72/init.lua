@@ -153,6 +153,57 @@ end
 -- real frame has rebuilt them.
 local mustRender = false
 
+-- The updater's steps as nested /perf rows (thread:mimgui/update, conditions,
+-- hold, hold: stick and hold: handover) while akacross.perf runs; fn() alone
+-- otherwise.
+local perfModule
+local function timed(key, fn)
+    if perfModule == nil then
+        local ok, p = pcall(require, 'akacross.perf')
+        perfModule = ok and type(p) == 'table' and type(p.timed) == 'function' and p or false
+    end
+    if perfModule and perfModule.on then return perfModule.timed(key, fn) end
+    return fn()
+end
+
+local function RunOnHolds()
+    for _, sub in ipairs(subscriptionsNewFrame) do
+        if sub._render and sub.OnHold then pcall(sub.OnHold) end
+    end
+end
+
+--[[
+    SLEEP (akacross). A subscription may say how long the updater can go
+    without a tick: sub.Sleep() -> ms (0 = the next frame). The updater waits
+    the shortest of them. Held frames sleep only if every rendering
+    subscription sticks its frame first (sub.OnSleep() true: the overlay host
+    paints it until the next present); else they hold frame by frame.
+    sub.OnStop() runs when a subscription stops rendering, so a stuck frame is
+    released.
+]]
+local function SleepAll()
+    local ms = math.huge
+    for _, sub in ipairs(subscriptionsNewFrame) do
+        if not sub.Sleep then return 0 end
+        local ok, v = pcall(sub.Sleep)
+        v = ok and tonumber(v) or 0
+        if v <= 0 then return 0 end
+        if v < ms then ms = v end
+    end
+    return ms == math.huge and 0 or ms
+end
+
+local function RunOnSleeps()
+    for _, sub in ipairs(subscriptionsNewFrame) do
+        if sub._render then
+            if not sub.OnSleep then return false end
+            local ok, stuck = pcall(sub.OnSleep)
+            if not (ok and stuck) then return false end
+        end
+    end
+    return true
+end
+
 local function holdAll()
     if mustRender or not renderer or renderer.lost then return false end
     local any = false
@@ -165,10 +216,53 @@ local function holdAll()
         end
     end
     if not any then return false end
+    local sleep = SleepAll()
+    if sleep > 0 and not timed('thread:mimgui/hold: stick', RunOnSleeps) then sleep = 0 end
+    if sleep == 0 then timed('thread:mimgui/hold: handover', RunOnHolds) end
+    return true, sleep
+end
+
+local function RunUpdates()
+    for i = 1, #subscriptionsUpdate do
+        pcall(subscriptionsUpdate[i])
+    end
+end
+
+--[[
+    IDLE (akacross). A subscription may say nothing it shows can change until
+    a window opens: sub.Idle() true. When EVERY subscription is idle and the
+    last full tick wanted no frame, the tick is skipped - no update hooks,
+    Conditions or hold - as it would only repeat that answer: nothing active,
+    nothing held, no pointer, no lock.
+]]
+local wantedLast = true
+local function AllIdle()
+    if wantedLast or #subscriptionsNewFrame == 0 then return false end
     for _, sub in ipairs(subscriptionsNewFrame) do
-        if sub._render and sub.OnHold then pcall(sub.OnHold) end
+        if not sub.Idle then return false end
+        local ok, idle = pcall(sub.Idle)
+        if not (ok and idle) then return false end
     end
     return true
+end
+
+local function ComputeSubscriptionsState()
+    local activate, hideCursor, lockPlayer = false, true, false
+    for _, sub in ipairs(subscriptionsNewFrame) do
+        local was = sub._render
+        if type(sub.Condition) == 'function' then
+            sub._render = sub.Condition()
+        else
+            sub._render = sub.Condition and true
+        end
+        if was and not sub._render and sub.OnStop then pcall(sub.OnStop) end
+        if sub._render then
+            hideCursor = hideCursor and sub.HideCursor
+            lockPlayer = lockPlayer or sub.LockPlayer
+        end
+        activate = activate or sub._render
+    end
+    return activate, hideCursor, lockPlayer
 end
 
 local function RegisterWindowMessages()
@@ -253,7 +347,13 @@ local function RegisterEvents()
                         sub:_before()
                     end
                 end
+                -- /perf rows ui:frame/new and ui:frame/end: a built frame's cost
+                -- outside the windows' own draws
+                local perf = perfModule and perfModule.on and perfModule
+                local t0, m0
+                if perf then t0, m0 = perf.begin() end
                 renderer:NewFrame()
+                if perf then perf.finish('ui:frame/new', t0, m0, true) end
                 local hideCursor = true
                 for _, sub in ipairs(subscriptionsNewFrame) do
                     if sub._render then
@@ -264,7 +364,9 @@ local function RegisterEvents()
                 if hideCursor and not isCursorActive() then
                     imgui.SetMouseCursor(imgui.lib.ImGuiMouseCursor_None)
                 end
+                if perf then t0, m0 = perf.begin() end
                 renderer:EndFrame()
+                if perf then perf.finish('ui:frame/end', t0, m0, true) end
                 mustRender = false   -- rendered on this device: holding is safe again
             end
         end
@@ -298,35 +400,32 @@ local function RegisterEvents()
     end)
 
     local updaterThread = lua_thread.create(function()
+        local nextWait = 0
         while true do
-            wait(0)
-            for i = 1, #subscriptionsUpdate do
-                pcall(subscriptionsUpdate[i])
-            end
-            local activate, hideCursor, lockPlayer = false, true, false
-            if #subscriptionsNewFrame > 0 then
-                for i, sub in ipairs(subscriptionsNewFrame) do
-                    if type(sub.Condition) == 'function' then
-                        sub._render = sub.Condition()
-                    else
-                        sub._render = sub.Condition and true
-                    end
-                    if sub._render then
-                        hideCursor = hideCursor and sub.HideCursor
-                        lockPlayer = lockPlayer or sub.LockPlayer
-                    end
-                    activate = activate or sub._render
+            wait(nextWait)
+            nextWait = 0
+            mimgui.tick = mimgui.tick + 1
+            if timed('thread:mimgui/idle', AllIdle) then
+                nextWait = SleepAll()
+            else
+                timed('thread:mimgui/update', RunUpdates)
+                local activate, hideCursor, lockPlayer = timed('thread:mimgui/conditions', ComputeSubscriptionsState)
+                -- A held frame is still on screen: the pointer and the lock stay as
+                -- they are. Dropping them with `active` hid the cursor on every
+                -- hold and showed it again - re-centred - on the next real frame.
+                local wanted = activate
+                if activate then
+                    local heldNow, sleep = timed('thread:mimgui/hold', holdAll)
+                    if heldNow then activate, nextWait = false, sleep end
+                else
+                    nextWait = SleepAll()
                 end
+                active = activate
+                held = wanted and not activate
+                ShowCursor(wanted and not hideCursor)
+                LockPlayer(wanted and lockPlayer)
+                wantedLast = wanted
             end
-            -- A held frame is still on screen: the pointer and the lock stay as
-            -- they are. Dropping them with `active` hid the cursor on every
-            -- hold and showed it again - re-centred - on the next real frame.
-            local wanted = activate
-            if activate and holdAll() then activate = false end
-            active = activate
-            held = wanted and not activate
-            ShowCursor(wanted and not hideCursor)
-            LockPlayer(wanted and lockPlayer)
         end
     end)
     updaterThread.work_in_pause = true
@@ -350,9 +449,12 @@ local function ImGuiEnum(name)
 end
 
 --- API ---
-mimgui._VERSION = '1.7.9'  -- 1.7.7: input is routed while a frame is held; 1.7.6: a held frame keeps the pointer and the lock; 1.7.5: on quit no D3D object is released (ImplDX9:Abandon); 1.7.4: no hold until a frame has rendered on a reset device; 1.7.3: CanHold/OnHold - a context whose frames all hold runs no frame; 1.7.2: DeferPresent/RenderForeign, for central window compositing
+mimgui._VERSION = '1.7.11'  -- 1.7.7: input is routed while a frame is held; 1.7.6: a held frame keeps the pointer and the lock; 1.7.5: on quit no D3D object is released (ImplDX9:Abandon); 1.7.4: no hold until a frame has rendered on a reset device; 1.7.3: CanHold/OnHold - a context whose frames all hold runs no frame; 1.7.2: DeferPresent/RenderForeign, for central window compositing
 mimgui._IMGUI_VERSION = '1.72'
 mimgui.DisableInput = false
+-- Counts updater ticks: what one tick worked out holds until the next
+-- (akacross.window's visibleThisTick).
+mimgui.tick = 0
 
 mimgui.ComboFlags = ImGuiEnum('ImGuiComboFlags_')
 mimgui.Dir = ImGuiEnum('ImGuiDir_')
@@ -383,8 +485,8 @@ function mimgui.OnInitialize(cb)
     return { Unsubscribe = function() Unsubscribe(subscriptionsInitialize, cb) end }
 end
 
--- OnUpdate(cb): cb() starts every updater tick (once a frame from the first
--- OnFrame on), before the Conditions. Saves a lua_thread per module.
+-- OnUpdate(cb): cb() starts every updater tick that is not idle (see IDLE;
+-- once a frame from the first OnFrame on), before the Conditions. Saves a lua_thread per module.
 function mimgui.OnUpdate(cb)
     assert(type(cb) == 'function')
     table.insert(subscriptionsUpdate, cb)

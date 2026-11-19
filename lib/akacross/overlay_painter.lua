@@ -1,14 +1,16 @@
 -- Resource ownership and replay. The host calls prepare BEFORE NewFrame;
 -- paint runs inside its otherwise empty mimgui frame.
-local M = {_VERSION = '0.5.0', MAX_CACHED = 64}
-function M.new(native, im, imgui)
-    local backends = {native = native, imgui = im}
+local M = {_VERSION = '0.6.0', MAX_CACHED = 64}
+-- Every command is painted with ImGui, whichever backend name its producer
+-- sent (an older producer may still say 'native').
+function M.new(im, imgui)
+    local backends = {imgui = im}
     local cache = {}
     local p = {}
 
     -- Widths of what is drawn: an aligned text command carries its anchor, and
-    -- ImGui's glyphs are not the producer's GDI ones, so the width is measured
-    -- here and memoised per font and string. The memo is also dropped every
+    -- the width is measured here, with the faces the host bakes, and memoised
+    -- per font and string. The memo is also dropped every
     -- couple of seconds (a face can be re-baked under the same handle).
     local widthMemo, memoSize, memoFrames = {}, 0, 0
     local function drawnWidth(backend, key, handle, text)
@@ -38,12 +40,6 @@ function M.new(native, im, imgui)
         -- A resource that failed to load is retried next frame, so a frame that
         -- dropped a command is never reused.
         local omitted = false
-        -- Native draws may not have committed before ImGui's next batch: a mixed
-        -- frame composites everything; a native-only frame stays native.
-        local composite = false
-        for _, c in ipairs(commands) do
-            if c.backend == 'imgui' then composite = true; break end
-        end
         local prepared, widths = {}, {}
         memoFrames = memoFrames + 1
         -- A row (overlay_queue keeps one per command and never edits it) keeps
@@ -53,7 +49,7 @@ function M.new(native, im, imgui)
         if fresh then widthMemo, memoSize, memoFrames = {}, 0, 0 end
         stamp = stamp + 1
         for _, c in ipairs(commands) do
-            local target = composite and 'imgui' or c.backend
+            local target = 'imgui'
             local entry = c.prepared
             if entry and not fresh and entry.backend == target
                and (entry.key == nil or (cache[entry.key] == entry.resource and entry.resource.handle ~= nil)) then
@@ -69,8 +65,8 @@ function M.new(native, im, imgui)
                 local backend = backends[target]
                 local args = {}
                 for i, v in ipairs(c.args) do args[i] = v end
-                -- Native geometry ignores rounding. Preserve that appearance.
-                if composite and c.backend == 'native' then
+                -- A producer that drew natively sent square corners; keep them.
+                if c.backend == 'native' then
                     if c.op == 'box' then args[6] = 0
                     elseif c.op == 'boxBorder' then args[8] = 0 end
                 end
@@ -139,13 +135,9 @@ function M.new(native, im, imgui)
 
     function p:paint(commands)
         if #commands == 0 then return end
-        if commands[1].backend == 'imgui' then
-            im.withDrawList(imgui.GetBackgroundDrawList(), function()
-                for _, c in ipairs(commands) do im[c.op](unpack(c.args)) end
-            end)
-        else
-            for _, c in ipairs(commands) do native[c.op](unpack(c.args)) end
-        end
+        im.withDrawList(imgui.GetBackgroundDrawList(), function()
+            for _, c in ipairs(commands) do im[c.op](unpack(c.args)) end
+        end)
         -- One NewFrame/EndFrame pair, owned entirely by mimgui.
     end
 

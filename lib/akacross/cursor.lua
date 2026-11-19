@@ -40,7 +40,7 @@
     or restored.
 ]]
 
-local M = { _VERSION = '0.2.12' }
+local M = { _VERSION = '0.2.13' }
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -257,6 +257,8 @@ end
 --- opts.input      bool|function (default = opts.cursor)
 --- opts.lock       bool|function (default false)
 --- opts.guards     table of guard-name -> false, to relax specific guards.
+--- opts.quiet      true: its condition can only hold while its owner is busy
+---                 (a window open, an edit, a modal), so quiet() need not ask it
 function M.register(name, opts)
     assert(type(name) == 'string', 'cursor.register: name must be a string')
     opts = opts or {}
@@ -280,6 +282,7 @@ function M.register(name, opts)
         cursor       = cursor,
         input        = input,
         lock         = opts.lock or false,
+        quiet        = opts.quiet and true or false,
         relaxed      = relaxed,
         _on          = existing and existing._on or false,
         _blockedBy   = nil,
@@ -307,6 +310,17 @@ function M.unregister(name)
 end
 
 function M.get(name) return consumers[name] end
+
+--- quiet() -> no consumer can be requesting unseen: each is a quiet one (its
+--- owner says when it is busy) or an imperative one that is off. mimgui skips
+--- update() on idle ticks only while this holds.
+function M.quiet()
+    for i = 1, #order do
+        local c = consumers[order[i]]
+        if c and not c.quiet and (c.condition or c._on) then return false end
+    end
+    return true
+end
 
 --- Ad-hoc request for code with no window of its own (a drag mode, a modal
 --- flow). Idempotent per tag.

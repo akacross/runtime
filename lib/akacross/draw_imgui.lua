@@ -1,10 +1,9 @@
 --[[
     akacross.draw_imgui - the ImDrawList backend for akacross.draw.
 
-    Requiring it registers the `imgui` backend; draw.use('imgui') selects it.
-    Geometry, textures and text all go into imgui's batched draw list, so
-    z-order is call order. Unlike the native renderer it can round corners
-    (caps.rounding).
+    akacross.draw loads it and it is the only backend. Geometry, textures and
+    text all go into imgui's batched draw list, so z-order is call order. It
+    can round corners (caps.rounding).
 
     Text: a font family resolves to a FILE through akacross.fonts (bold and
     italics pick another file); border, shadow, underline and strikeout are
@@ -15,7 +14,7 @@
     draw"). Metrics differ slightly from GDI's.
 ]]
 
-local M = { _VERSION = '0.3.7' }
+local M = { _VERSION = '0.5.0' }
 -- Logs through akacross.log when it loads, else print.
 local L do
     local ok, logM = pcall(require, 'akacross.log')
@@ -30,8 +29,12 @@ local ffi = require('ffi')
 local bit = require('bit')
 local imgui = require('akacross.mimgui')
 local fontsM = require('akacross.fonts')
-local renderM = require('akacross.render')
-local draw = require('akacross.draw')
+-- akacross.draw loads this module and this module registers with it: whichever
+-- loads first, each finds the other in package.loaded instead of requiring it
+-- again (a loop under MoonLoader's require, a recursion under moondev's).
+package.loaded['akacross.draw_imgui'] = M
+local draw = package.loaded['akacross.draw']
+if type(draw) ~= 'table' then draw = require('akacross.draw') end
 
 local band, bor, rshift, lshift = bit.band, bit.bor, bit.rshift, bit.lshift
 local floor = math.floor
@@ -39,7 +42,7 @@ local floor = math.floor
 -- ---------------------------------------------------------------------------
 -- Colour
 -- ---------------------------------------------------------------------------
--- ARGB (akacross.draw, the natives, the configs) -> ImU32 (ABGR). bit.bor
+-- ARGB (akacross.draw, the configs) -> ImU32 (ABGR). bit.bor
 -- returns a signed number; `% 2^32` makes it the unsigned value C expects.
 local function toImU32(argb)
     if argb == nil then argb = -1 end
@@ -84,12 +87,11 @@ local sub = nil
 -- Geometry
 -- ---------------------------------------------------------------------------
 -- What a consumer checks before offering the control (akacross.draw's
--- CAPABILITIES): the native renderer cannot round corners.
+-- CAPABILITIES).
 M.caps = {rounding = true, atlas = true}
 
 -- Empty rects draw nothing: AddRectFilled would AA-expand a zero-width quad
--- into a visible sliver (an empty bar's fill), and the native renderer draws
--- nothing for one.
+-- into a visible sliver (an empty bar's fill).
 local function degenerate(w, h)
     return not (w > 0) or not (h > 0)   -- also catches nan
 end
@@ -129,6 +131,17 @@ function M.boxBorder(x, y, w, h, color, bsize, bcolor, rounding)
                      at(pB, x + w - half, y + h - half),
                      toImU32(bcolor), ringRadius, nil, bsize)
     end
+end
+
+function M.line(x1, y1, x2, y2, thickness, color)
+    if list == nil then return end
+    list:AddLine(at(pA, x1, y1), at(pB, x2, y2), toImU32(color), thickness or 1)
+end
+
+-- Filled. segments 0: imgui picks a count for the radius.
+function M.circle(x, y, radius, segments, color)
+    if list == nil or not (radius > 0) then return end
+    list:AddCircleFilled(at(pA, x, y), radius, toImU32(color), segments or 0)
 end
 
 -- ---------------------------------------------------------------------------
@@ -261,24 +274,22 @@ local function closestEntry(file, size)
 end
 
 --[[
-    The bake size is what the GAME renderer would make of the config size, not
-    the number itself: GDI resolves a size against the face it picked, ImGui
-    scales the file to a pixel height.
+    The bake size is what GDI makes of the config size, not the number
+    itself: GDI resolves a size against the face it picked, ImGui scales the
+    file to a pixel height. Configs were written against MoonLoader's GDI
+    fonts, so text keeps that size.
 
-      1. Line height: the native font's line height for this config size (8,
-         10, 16 came back as 11, 16, 24). Asked per size, never derived.
+      1. Line height: GDI's line height for this config size. Asked per size,
+         never derived.
       2. Face: a family GDI substitutes is a different, wider typeface, so the
-         same sample is measured through both renderers and the width ratio
-         scales every size of that face. One step converges (width is linear
-         in size_pixels); it costs one unreferenced probe face per family.
+         same sample is measured through both and the width ratio scales every
+         size of that face. One step converges (width is linear in
+         size_pixels); it costs one unreferenced probe face per family.
 
-    Known gap: on some Wine/MoonLoader builds renderGetFontDrawHeight returns 0
-    inside mimgui's before-frame hook, so text stays at the config size there.
-    Do not move the question into a per-frame path: each ask builds and
-    destroys a D3D font (tried once; the game became unplayable). A family
-    that is actually installed needs neither correction.
+    Each ask makes and frees a GDI font on a memory DC; answers are cached, so
+    it is never per frame.
 ]]
--- ASCII only: both renderers must certainly have every character.
+-- ASCII only: GDI and the file must certainly have every character.
 local SAMPLE = 'ABCabcdefgh0123'
 
 local nativeMetrics = {}   -- family\0size\0flags -> {height =, width =}
@@ -288,20 +299,63 @@ local function faceKeyOf(family, flags)
     return family .. '\0' .. band(flags, BOLD + ITALICS)
 end
 
--- What the native layer makes of this spec. Cached, since asking builds a D3D
--- font - but only a real answer: an early ask (before the renderer is up) gets
--- nothing, and that must not become permanent.
+-- GDI, which MoonLoader's own font layer was built on: CreateFontA at
+-- -MulDiv(size, LOGPIXELSY, 72) and GetTextExtentPoint32A for the metrics.
+-- Asked through a memory DC, so no D3D font is made. Absent outside Windows.
+local gdi do
+    pcall(ffi.cdef, [[
+        typedef struct { long cx, cy; } AkGdiSize;
+        void* __stdcall CreateCompatibleDC(void* hdc);
+        int   __stdcall DeleteDC(void* hdc);
+        int   __stdcall GetDeviceCaps(void* hdc, int index);
+        void* __stdcall CreateFontA(int h, int w, int esc, int orient, int weight, unsigned long italic,
+                                    unsigned long underline, unsigned long strike, unsigned long charset,
+                                    unsigned long outPrec, unsigned long clipPrec, unsigned long quality,
+                                    unsigned long pitch, const char* face);
+        void* __stdcall SelectObject(void* hdc, void* obj);
+        int   __stdcall DeleteObject(void* obj);
+        int   __stdcall GetTextExtentPoint32A(void* hdc, const char* s, int n, AkGdiSize* out);
+    ]])
+    local ok, lib = pcall(ffi.load, 'gdi32')
+    gdi = ok and lib or nil
+end
+
+-- setMetrics(fn): fn(family, size, flags) -> height, width (or nil) replaces
+-- the GDI ask. The host tests' seam.
+local metricsFn
+function M.setMetrics(fn)
+    metricsFn = fn
+    nativeMetrics = {}
+end
+
+-- What GDI makes of this spec. Cached; a failed ask is not.
 local function nativeOf(family, size, flags)
     local key = family .. '\0' .. size .. '\0' .. flags
     local m = nativeMetrics[key]
     if m then return m end
 
     m = {height = 0, width = 0}
-    local font = renderM.acquire(family, size, flags)
-    if font then
-        m.height = tonumber(renderM.height(font)) or 0
-        m.width  = tonumber(renderM.measure(font, SAMPLE)) or 0
-        renderM.release(font)
+    if metricsFn then
+        local h, w = metricsFn(family, size, flags, SAMPLE)
+        m.height, m.width = tonumber(h) or 0, tonumber(w) or 0
+    elseif gdi then
+        pcall(function()
+            local dc = gdi.CreateCompatibleDC(nil)
+            if dc == nil then return end
+            local px = -math.floor(size * gdi.GetDeviceCaps(dc, 90) / 72 + 0.5)   -- 90: LOGPIXELSY
+            local font = gdi.CreateFontA(px, 0, 0, 0, band(flags, BOLD) ~= 0 and 700 or 400,
+                band(flags, ITALICS) ~= 0 and 1 or 0, 0, 0, 1, 0, 0, 4, 2, family)
+            if font ~= nil then
+                local old = gdi.SelectObject(dc, font)
+                local out = ffi.new('AkGdiSize')
+                if gdi.GetTextExtentPoint32A(dc, SAMPLE, #SAMPLE, out) ~= 0 then
+                    m.width, m.height = tonumber(out.cx), tonumber(out.cy)
+                end
+                gdi.SelectObject(dc, old)
+                gdi.DeleteObject(font)
+            end
+            gdi.DeleteDC(dc)
+        end)
     end
     if m.height > 0 then nativeMetrics[key] = m end
     return m
@@ -313,8 +367,7 @@ end
 local function desiredBakeSize(entry)
     local m = nativeOf(entry.family, entry.configSize, entry.flags)
 
-    -- No native answer (a host test, or renderCreateFont declined): the
-    -- config size.
+    -- No GDI answer (a host test, or no gdi32): the config size.
     local px = entry.configSize
     if m.height >= 1 and m.height <= 256 then px = m.height end
 
@@ -768,8 +821,10 @@ end
 -- ---------------------------------------------------------------------------
 -- The frame
 -- ---------------------------------------------------------------------------
+-- Without a pass a frame is still built while fonts wait to bake, so a font
+-- acquired outside a pass (measured for the overlay host) gets its metrics.
 local function frameCondition()
-    if not drawPass then return false end
+    if not drawPass then return #pending > 0 end
     if visible == nil then return true end
     local ok, on = pcall(visible)
     return ok and on and true or false
@@ -799,6 +854,7 @@ end
 local function frameDraw()
     -- This callback only runs between NewFrame and EndFrame, which is what
     -- makes it the one place a texture can safely be created.
+    if not drawPass then return end
     list = imgui.GetBackgroundDrawList()
     local ok, err = pcall(drawPass)
     list = nil
@@ -817,11 +873,21 @@ end
     HideCursor, since this subscription is active whenever the HUD is shown
     (mimgui ANDs it across active subscriptions).
 ]]
+-- mimgui SLEEP (akacross.draw's sleep(): ms until the pass is due, stick,
+-- release). Not drawing: look again in SLEEP_MS, so a loaded backend with no
+-- pass never keeps the script's updater awake.
+local sleepFn, sleepOn, sleepStop
 do
     local okSub, made = pcall(imgui.OnFrame, frameCondition, frameBefore, frameDraw)
     if okSub and made then
         sub = made
         sub.HideCursor = true
+        sub.Sleep = function()
+            if not sub._render then return draw.SLEEP_MS or 16 end
+            return sleepFn and sleepFn() or 0
+        end
+        sub.OnSleep = function() return sleepOn ~= nil and sleepOn() end
+        sub.OnStop = function() if sleepStop then sleepStop() end end
     end
 end
 
@@ -836,9 +902,16 @@ function M.hold(canHold, onHold)
     if sub then sub.CanHold, sub.OnHold = canHold, onHold end
 end
 
+-- mimgui SLEEP for this subscription: sleep() -> ms, onSleep() -> stuck,
+-- onStop() when it stops drawing. nil clears them.
+function M.sleep(sleep, onSleep, onStop)
+    sleepFn, sleepOn, sleepStop = sleep, onSleep, onStop
+end
+
 --- Stop drawing. The subscription stays (see above).
 function M.detach()
     drawPass, visible = nil, nil
+    sleepFn, sleepOn, sleepStop = nil, nil, nil
     if sub then sub.CanHold, sub.OnHold = nil, nil end
 end
 
@@ -849,12 +922,14 @@ function M.present() end
 --- next frame has to be built (the bake runs before NewFrame), not held.
 function M.pending() return #pending > 0 end
 
---- {entries =, baked =, handles =, pending =} for diagnostics.
+--- {entries =, baked =, handles =, pending =, specs =, refs =} for
+--- diagnostics: specs are the distinct fonts held, refs their holders.
 function M.stats()
-    local nEntries, nHandles = 0, 0
+    local nEntries, nHandles, nRefs = 0, 0, 0
     for _ in pairs(entries) do nEntries = nEntries + 1 end
-    for _ in pairs(handles) do nHandles = nHandles + 1 end
-    return {entries = nEntries, baked = baked, handles = nHandles, pending = #pending}
+    for _, h in pairs(handles) do nHandles = nHandles + 1; nRefs = nRefs + h.refs end
+    return {entries = nEntries, baked = baked, handles = nHandles, pending = #pending,
+            specs = nHandles, refs = nRefs}
 end
 
 --- An array of lines, appended to akacross.draw's report.

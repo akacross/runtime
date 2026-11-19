@@ -13,7 +13,7 @@
     Wired through akacross.hotkeys' set, never by hand:
 
         bindSet:render()                                  -- the tab
-        if bindSet:message(msg, wparam) then return end   -- onWindowMessage
+        if bindSet:message(msg, wparam, lparam) then return end   -- onWindowMessage
 
     onWindowMessage is the only place a press arrives once, with its VK,
     before the game acts on it (polling in a render pass catches the click
@@ -21,7 +21,7 @@
     each other's keys.
 ]]
 
-local M = { _VERSION = '0.4.2' }
+local M = { _VERSION = '0.4.4' }
 
 local imgui = require('akacross.mimgui')
 local scaleM = require('akacross.scale')
@@ -106,6 +106,77 @@ function M._setClock(fn) clock = fn or os.clock end
 local MODIFIERS = {[16]=true,[17]=true,[18]=true,[160]=true,[161]=true,
                    [162]=true,[163]=true,[164]=true,[165]=true}
 
+-- Generic Shift/Ctrl/Alt (16/17/18) are what a message usually carries.
+-- The side is the scan code (Shift) or the extended bit (Ctrl, Alt).
+local VK_SHIFT, VK_LSHIFT, VK_RSHIFT = 16, 160, 161
+local VK_CONTROL, VK_LCONTROL, VK_RCONTROL = 17, 162, 163
+local VK_MENU, VK_LMENU, VK_RMENU = 18, 164, 165
+local SCAN_LSHIFT, SCAN_RSHIFT = 0x2A, 0x36
+
+local function msgBits(lparam)
+    local l = tonumber(lparam) or 0
+    if l < 0 then l = l + 0x100000000 end
+    return l
+end
+
+local function scanCode(lparam)
+    return math.floor(msgBits(lparam) / 0x10000) % 0x100
+end
+
+local function extended(lparam)
+    return math.floor(msgBits(lparam) / 0x1000000) % 2 == 1
+end
+
+-- Host tests have no user32. In game this is the same question GTA asks.
+local getKeyState
+do
+    local ffi = require('ffi')
+    pcall(ffi.cdef, 'short __stdcall GetKeyState(int vk);')
+    local loaded, user32 = pcall(ffi.load, 'user32')
+    if loaded then
+        local got, fn = pcall(function() return user32.GetKeyState end)
+        if got and fn then
+            getKeyState = function(vk)
+                local okc, r = pcall(fn, vk)
+                return okc and tonumber(r) or 0
+            end
+        end
+    end
+end
+
+local function rightDown(vk)
+    return getKeyState and getKeyState(vk) < 0
+end
+
+--- Generic modifier -> the left or right virtual key. A specific one is kept.
+function M.side(wparam, lparam)
+    if wparam == VK_LSHIFT or wparam == VK_RSHIFT
+        or wparam == VK_LCONTROL or wparam == VK_RCONTROL
+        or wparam == VK_LMENU or wparam == VK_RMENU then
+        return wparam
+    end
+    if wparam == VK_SHIFT then
+        local scan = scanCode(lparam)
+        if scan == SCAN_RSHIFT then return VK_RSHIFT end
+        if scan == SCAN_LSHIFT then return VK_LSHIFT end
+        if rightDown(VK_RSHIFT) and not rightDown(VK_LSHIFT) then return VK_RSHIFT end
+        return VK_LSHIFT
+    end
+    if wparam == VK_CONTROL then
+        if extended(lparam) or (lparam == nil and rightDown(VK_RCONTROL) and not rightDown(VK_LCONTROL)) then
+            return VK_RCONTROL
+        end
+        return VK_LCONTROL
+    end
+    if wparam == VK_MENU then
+        if extended(lparam) or (lparam == nil and rightDown(VK_RMENU) and not rightDown(VK_LMENU)) then
+            return VK_RMENU
+        end
+        return VK_LMENU
+    end
+    return wparam
+end
+
 -- Above both capture paths, being a local. The chord is complete on its last
 -- key's WM_KEYDOWN, with that key still down: the keys just bound settle until
 -- all are released (or SETTLE_MAX seconds), and akacross.hotkeys fires nothing
@@ -168,9 +239,30 @@ end
 
 -- Feed a Windows message into the active rebind. The caller decides whether
 -- chat/dialog focus permits capture and consumes the message when true.
-function M.captureMessage(msg, wparam)
-    if msg ~= 256 and msg ~= 260 then return false end -- WM_KEYDOWN / WM_SYSKEYDOWN
-    return capturing ~= nil and M.captureKey(wparam)
+-- A modifier alone (press Shift, release it) is a finished bind. The same
+-- modifier held into another key is still the start of a chord (SHIFT + G).
+function M.captureMessage(msg, wparam, lparam)
+    local key = M.side(wparam, lparam)
+    if msg == 256 or msg == 260 then -- WM_KEYDOWN / WM_SYSKEYDOWN
+        return capturing ~= nil and M.captureKey(key)
+    end
+    if msg ~= 257 and msg ~= 261 then return false end -- WM_KEYUP / WM_SYSKEYUP
+    lapse()
+    -- Releasing a modifier with no other key finishes the bind. Left and
+    -- right may not share a code between down and up; side() makes them.
+    if not capturing or not MODIFIERS[key] or #capturePressed == 0 then return false end
+    for _, id in ipairs(capturePressed) do
+        if not MODIFIERS[id] then return false end
+    end
+    finishChord()
+    return true
+end
+
+--- Test seam: arm a rebind without an ImGui frame.
+function M._arm(bind, trigger)
+    capturing = {bind = bind, trigger = trigger or 'KeyPressed'}
+    capturePressed = {}
+    lastDrawn = clock()
 end
 
 --[[

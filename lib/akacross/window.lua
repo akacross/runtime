@@ -43,7 +43,7 @@
 ]]
 
 local window = {}
-window._VERSION = '0.10.7'
+window._VERSION = '0.11.2'
 window.IDLE_HZ = 15   -- an open menu's redraw rate while nobody touches it (spec.idle overrides)
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
@@ -433,11 +433,13 @@ function Registry:attachLayers(client, prefix)
 end
 
 --- A window's screen box, as clamp() computes it (last frame's measured size
---- for an auto-sized one).
+--- for an auto-sized one). One table per window, rewritten on each call.
 function Registry:_screenRect(e)
     local size = dragRect(e)
-    return {x = e.pos.x - size.x * e.pivot.x, y = e.pos.y - size.y * e.pivot.y,
-            w = size.x, h = size.y}
+    local r = e._screenBox
+    if not r then r = {}; e._screenBox = r end
+    r.x, r.y, r.w, r.h = e.pos.x - size.x * e.pivot.x, e.pos.y - size.y * e.pivot.y, size.x, size.y
+    return r
 end
 
 --[[
@@ -449,12 +451,36 @@ end
     A frame also counts when it has content that is not a registered window:
     akacross.notifications (read from package.loaded, never required here)
     and addContent(fn), where fn() returns the layer its content needs this
-    frame, or nil. Per Lua state.
+    frame, or nil. Per Lua state. refresh, optional, returns the Hz the
+    content can be held at for now, nil for every frame.
 ]]
-local contents = {}
-function window.addContent(fn)
+local contents, contentRates = {}, {}
+function window.addContent(fn, refresh)
     assert(type(fn) == 'function', 'akacross.window.addContent: expected a function')
     contents[#contents + 1] = fn
+    contentRates[#contents] = refresh or false
+end
+
+-- The interval (s) the extra content can be held at: math.huge with none up,
+-- nil when some of it draws every frame.
+local function contentInterval()
+    local toasts = package.loaded['akacross.notifications']
+    if type(toasts) == 'table' and type(toasts.HasActiveNotifications) == 'function' then
+        local ok, active = pcall(toasts.HasActiveNotifications)
+        if ok and active then return nil end
+    end
+    local interval = math.huge
+    for i = 1, #contents do
+        local ok, l = pcall(contents[i])
+        if ok and type(l) == 'number' then
+            local rate = contentRates[i]
+            if not rate then return nil end
+            local okHz, hz = pcall(rate)
+            if not (okHz and type(hz) == 'number' and hz > 0) then return nil end
+            if 1 / hz < interval then interval = 1 / hz end
+        end
+    end
+    return interval
 end
 
 local function extraLayer()
@@ -477,9 +503,15 @@ end
 function Registry:_presentLayer()
     -- Under another program's screen nothing is handed over.
     if window.foreignScreen() then return nil, false end
+    -- After render in the same tick: what it drew (e._wasVisible), not the
+    -- conditions again.
+    local tick = rawget(self.imgui or imgui, 'tick')
+    local rendered = tick ~= nil and self._renderTick == tick
     local top, any = nil, false
     for _, name in ipairs(self.drawOrder) do
-        if self:visible(name) then
+        local visible
+        if rendered then visible = self.entries[name]._wasVisible else visible = self:visible(name) end
+        if visible then
             any = true
             local l = self:layerOf(self.entries[name])
             if top == nil or l > top then top = l end
@@ -503,6 +535,18 @@ end
 
 -- Hand each finished frame to the host, wired lazily (no renderer before the
 -- first present). Without a reachable host mimgui draws normally.
+-- Whether the pointer at (x, y) can touch anything of this script's: with no
+-- pointer up for it and none of its windows near, mimgui's gate need not ask
+-- the host who is on top. Unknown (no cursor manager attached) is yes.
+local HOVER_NEAR = 16
+function Registry:_hoverable(x, y)
+    local c = self.cursorM
+    if not (c and c.wanted) or c.wanted() or window.editing() then return true end
+    if extraLayer() ~= nil then return true end
+    if type(x) ~= 'number' or type(y) ~= 'number' then return true end
+    return self:pointerOver(x, y, HOVER_NEAR)
+end
+
 function Registry:_wireCompositor()
     if self._composited or not self.layerClient then return end
     local imguiM = self.imgui or imgui
@@ -513,8 +557,9 @@ function Registry:_wireCompositor()
     local ok = imguiM.DeferPresent(function(drawData)
         local layer, any = self:_presentLayer()
         -- Nothing visible: nothing to hand over, and nothing to draw either.
-        if not any then return end
+        if not any then self:release(); return end
         local ptr = tonumber(ffiM.cast('uintptr_t', drawData))
+        self._stuck = false   -- a present replaces a stuck frame
         if not client:present(layer, ptr, imguiM._IMGUI_VERSION or '1.72') then
             -- The host went away mid-frame: draw it ourselves.
             imguiM.RenderForeign(drawData)
@@ -526,7 +571,8 @@ function Registry:_wireCompositor()
     -- host, which paints the windows, before letting mouse input in. Only
     -- with the compositor: otherwise the host's answer would not match.
     if self._composited and type(imguiM.SetMouseFilter) == 'function' then
-        imguiM.SetMouseFilter(function(x, y) return client:coveredAt(x, y) end)
+        imguiM.SetMouseFilter(function(x, y) return client:coveredAt(x, y) end,
+                              function(x, y) return self:_hoverable(x, y) end)
     end
 end
 
@@ -561,9 +607,21 @@ function Registry:needsFrame()
     if window.editBarVisible and window.editBarVisible() then return true end
     for _, name in ipairs(self.order) do
         local e = self.entries[name]
-        if e._wasVisible or self:visible(name) then return true end
+        if e._wasVisible or self:visibleThisTick(name) then return true end
     end
     return extraLayer() ~= nil
+end
+
+--- idle() -> nothing can show or finish: every window closed with its close
+--- edge run, no toast or addContent content, no layout edit. visible() needs
+--- open[0], so until a window opens its conditions need not be asked.
+function Registry:idle()
+    if window.editing() then return false end
+    for _, name in ipairs(self.order) do
+        local e = self.entries[name]
+        if e.open[0] or e._wasVisible then return false end
+    end
+    return extraLayer() == nil
 end
 
 --[[
@@ -608,19 +666,41 @@ function window.displayHz()
     return displayHzValue
 end
 
-function Registry:canHold(now)
-    if not self._composited or not self.layerClient or not self._renderedAt then return false end
+local function wantsPointer(e)
+    local ac = e.allowCursor
+    return ac == true or ((type(ac) == 'cdata' or type(ac) == 'table') and ac[0])
+end
+
+-- How near a window (px) the pointer brings a layout edit's full frame rate.
+local EDIT_NEAR = 16
+
+--- editAway() -> the layout is edited but not here: no drag of ours, no open
+--- menu, the pointer away from our windows. Their outlines stay as they are.
+function Registry:editAway()
+    if not window.editing() or type(getCursorPos) ~= 'function' then return false end
+    if imgui_funcs.dragging() then return false end
+    for _, name in ipairs(self.order) do
+        if wantsPointer(self.entries[name]) and self:visibleThisTick(name) then return false end
+    end
+    local ok, x, y = pcall(getCursorPos)
+    return ok and type(x) == 'number' and type(y) == 'number' and not self:pointerOver(x, y, EDIT_NEAR)
+end
+
+-- The shortest redraw interval (s) of the visible windows while a hold is
+-- possible at all, else nil.
+function Registry:_holdInterval()
+    if not self._composited or not self.layerClient or not self._renderedAt then return nil end
     -- editing: outlines, drags and wheel resizes follow the pointer every frame
-    if window.editing and window.editing() then return false end
-    local interval, any = math.huge, false
+    if window.editing() and not self:editAway() then return nil end
+    local interval = math.huge
     for _, name in ipairs(self.order) do
         local e = self.entries[name]
-        local visible = self:visible(name)
-        if visible ~= (e._wasVisible or false) then return false end   -- an edge to run
+        local visible = self:visibleThisTick(name)
+        if visible ~= (e._wasVisible or false) then return nil end   -- an edge to run
         if visible then
             -- any role: nothing can be clicked or typed into while the cursor
             -- is not wanted, which akacross.app checks before asking
-            if e._focusRequested then return false end
+            if e._focusRequested then return nil end
             local hz = e.refresh
             if type(hz) == 'function' then
                 local ok, v = pcall(hz)
@@ -630,7 +710,6 @@ function Registry:canHold(now)
             -- without a refresh: spec.idle (Hz; default 15; false = every
             -- frame; or a function). akacross.app holds it only while no input
             -- arrived for a moment.
-            local ac = e.allowCursor
             local idle = e.idle
             if type(idle) == 'function' then
                 local ok, v = pcall(idle)
@@ -638,16 +717,40 @@ function Registry:canHold(now)
                 -- (every frame) into nil (the default rate)
                 if ok then idle = v else idle = nil end
             end
-            if hz == nil and idle ~= false and (ac == true or ((type(ac) == 'cdata' or type(ac) == 'table') and ac[0])) then
+            if hz == nil and idle ~= false and wantsPointer(e) then
                 hz = tonumber(idle) or window.IDLE_HZ
             end
-            if type(hz) ~= 'number' or hz <= 0 then return false end
+            if type(hz) ~= 'number' or hz <= 0 then return nil end
             if 1 / hz < interval then interval = 1 / hz end
-            any = true
         end
     end
-    if not any or extraLayer() ~= nil then return false end
-    return ((now or holdClock()) - self._renderedAt) < interval
+    local extra = contentInterval()
+    if not extra then return nil end
+    if extra < interval then interval = extra end
+    if interval < math.huge then return interval end
+    -- nothing of ours on screen: the frame only carries an edit's pointer
+    return window.editing() and 1 / window.IDLE_HZ or nil
+end
+
+function Registry:canHold(now)
+    local interval = self:_holdInterval()
+    return interval ~= nil and ((now or holdClock()) - self._renderedAt) < interval
+end
+
+--[[
+    sleepFor(now, cap) -> ms, why: how long mimgui's updater may sleep with
+    this registry's last frame held (SLEEP): the time until the first refresh
+    is due, at most `cap`. 0 and the reason when it cannot: 'no stick' (no
+    host client that can stick a frame), 'no hold', 'due'.
+]]
+function Registry:sleepFor(now, cap)
+    local client = self.layerClient
+    if not (client and client.stick) then return 0, 'no stick' end
+    local interval = self:_holdInterval()
+    if not interval then return 0, 'no hold' end
+    local left = interval - ((now or holdClock()) - self._renderedAt)
+    if left < 0.001 then return 0, 'due' end
+    return math.min(math.floor(left * 1000), cap or math.huge)
 end
 
 --- pointerOver(x, y, margin) -> a screen point is over (or within `margin` of)
@@ -657,7 +760,7 @@ function Registry:pointerOver(x, y, margin)
     margin = margin or 0
     for _, name in ipairs(self.order) do
         local e = self.entries[name]
-        if self:visible(name) then
+        if self:visibleThisTick(name) then
             local r = self:_screenRect(e)
             if x >= r.x - margin and x < r.x + r.w + margin
                and y >= r.y - margin and y < r.y + r.h + margin then
@@ -670,10 +773,30 @@ end
 
 --- hold() -> true when the overlay host paints the last frame again.
 function Registry:hold()
+    -- nothing to paint again: the frame only carries an edit's pointer
+    if window.editing() and not self:needsFrame() then return true end
     local client = self.layerClient
     if not (client and client.hold) then return false end
     local ok, held = pcall(client.hold, client)
     return ok and held == true
+end
+
+--- stick() -> true when the host paints the last frame on every frame until
+--- the next present or release(): mimgui sleeps on it.
+function Registry:stick()
+    local client = self.layerClient
+    if not (client and client.stick) then return false end
+    local ok, stuck = pcall(client.stick, client)
+    self._stuck = ok and stuck == true
+    return self._stuck
+end
+
+--- release(): nothing to show; a stuck frame must not stay on screen.
+function Registry:release()
+    if not self._stuck then return end
+    self._stuck = false
+    local client = self.layerClient
+    if client and client.release then pcall(client.release, client) end
 end
 
 -- visible(name) -> bool. The single predicate behind both render and cursor.
@@ -719,6 +842,22 @@ function Registry:visible(name)
         if w then return true end
     end
     return result and true or false
+end
+
+--[[
+    visibleThisTick(name): visible(name), worked out once per mimgui updater
+    tick (imgui.tick). The cursor manager, needsFrame, canHold and pointerOver
+    all ask in the same tick, and conditions can cost several natives. Render
+    asks visible() itself, fresh. Without a tick (stock mimgui): visible().
+]]
+function Registry:visibleThisTick(name)
+    local tick = rawget(self.imgui or imgui, 'tick')
+    local e = self.entries[name]
+    if tick == nil or not e then return self:visible(name) end
+    if e._visibleTick ~= tick then
+        e._visibleTick, e._visibleNow = tick, self:visible(name)
+    end
+    return e._visibleNow
 end
 
 --[[
@@ -953,6 +1092,15 @@ local perfModule
 
 function Registry:render()
     self._renderedAt = holdClock()
+    self._renderTick = rawget(self.imgui or imgui, 'tick')
+    -- /perf row ui:frame/windows: this call outside the windows' own draws
+    if perfModule == nil then
+        local ok, p = pcall(require, 'akacross.perf')
+        perfModule = ok and type(p) == 'table' and p or false
+    end
+    local framePerf = perfModule and perfModule.on and perfModule
+    local ft, fm, drawMs, drawKb = nil, nil, 0, 0
+    if framePerf then ft, fm = framePerf.begin() end
     local drawn = 0
     local focusedThisFrame, clickedThisFrame, requestedThisFrame
     -- Any button, so a right-click on a menu raises it like a left-click does.
@@ -968,10 +1116,14 @@ function Registry:render()
             local isVisible = self:visible(name)
 
             -- Cross-script layering, when attachLayers said to: publishes the
-            -- window's intent (its space) for as long as it is open.
-            if self.layerClient then
-                pcall(self.layerClient.declare, self.layerClient,
-                      self.layerPrefix .. ':' .. name, self:layerOf(e),
+            -- window's intent (its space) for as long as it is open, and its
+            -- closing once (a call to the host each).
+            if self.layerClient and (isVisible or not e._retired) then
+                e._retired = not isVisible
+                if e._streamPrefix ~= self.layerPrefix then
+                    e._streamPrefix, e._stream = self.layerPrefix, self.layerPrefix .. ':' .. name
+                end
+                pcall(self.layerClient.declare, self.layerClient, e._stream, self:layerOf(e),
                       isVisible and self:_screenRect(e) or nil, isVisible)
             end
 
@@ -1043,18 +1195,15 @@ function Registry:render()
                         pcall(self.onTitleBar, name, title)
                     end
                     if e.draw then
-                        -- akacross.perf, when this state loaded it and /perf is on:
-                        -- one row per window, nested under the frame's event
-                        if perfModule == nil then
-                            local ok, p = pcall(require, 'akacross.perf')
-                            perfModule = ok and type(p) == 'table' and p or false
-                        end
-                        local perf, pt, pm = perfModule, nil, nil
-                        if perf and perf.on then pt, pm = perf.begin() end
+                        -- /perf: one row per window, nested under the frame's event
+                        local perf, pt, pm = framePerf, nil, nil
+                        if perf then pt, pm = perf.begin() end
                         local ok, err = pcall(e.draw)
                         if pt then
                             e._perfKey = e._perfKey or ('ui:' .. name)
                             perf.finish(e._perfKey, pt, pm, true)
+                            local at, am = perf.begin()
+                            if at then drawMs, drawKb = drawMs + (at - pt), drawKb + (am - pm) end
                         end
                         if not ok then
                             if self.onError then
@@ -1114,6 +1263,7 @@ function Registry:render()
     -- Escape in one frame never close the previously focused menu.
     local escapeClosed = window.escapeTick()
     window.publishTextInput()
+    if ft then framePerf.finish('ui:frame/windows', ft + drawMs, fm + drawKb, true) end
     return drawn, escapeClosed
 end
 
@@ -1392,6 +1542,7 @@ end
 ]]
 function Registry:attachCursor(cursorM, prefix)
     if not cursorM then return self end
+    self.cursorM = cursorM
     prefix = prefix or 'window'
     for _, name in ipairs(self.order) do
         local e = self.entries[name]
@@ -1400,7 +1551,8 @@ function Registry:attachCursor(cursorM, prefix)
             input = function() return e.allowInput[0] and true or false end
         end
         cursorM.register(prefix .. ':' .. name, {
-            condition = function() return self:visible(name) end,
+            condition = function() return self:visibleThisTick(name) end,
+            quiet = true,   -- visible only once open: idle() sees it
             -- a movable window wants the pointer, and holds the player still
             -- (the wheel resizes instead of switching weapons), while editing
             cursor = function()
@@ -1418,6 +1570,7 @@ function Registry:attachCursor(cursorM, prefix)
     cursorM.register(prefix .. ':layoutEdit', {
         condition = function() return window.editBarVisible() or (window.editing() and (window._customEditors or 0) > 0) end,
         cursor = true, input = true, lock = true,
+        quiet = true,   -- only while editing: idle() sees it
     })
     return self
 end

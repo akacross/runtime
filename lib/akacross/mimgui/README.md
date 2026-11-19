@@ -72,6 +72,12 @@ the Conditions) and `OnWindowMessage(cb)` (run first in mimgui's message
 handler), so a module like `akacross.cursor` needs no lua_thread or handler
 of its own.
 
+A subscription can also shorten the updater's work (both versions): `CanHold`/
+`OnHold` (HOLD: no frame is built, the overlay host paints the last one),
+`Idle` (IDLE: nothing can show until a window opens, so the tick is skipped)
+and `Sleep`/`OnSleep`/`OnStop` (SLEEP: the updater waits until the next redraw
+is due instead of ticking every frame). `akacross.app` answers all of them.
+
 ## Running 1.72-era code on 1.92.8
 
 [`compat72.lua`](compat72.lua) bridges the names cimgui renamed, and the

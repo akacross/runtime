@@ -66,9 +66,16 @@
 -- cursor.wanted() (the pointer is shown through this frame). Always until
 -- mimgui has initialized once. mimgui feeds input only to an active frame,
 -- so nothing queues while idle.
-local M = { _VERSION = '0.3.5' }
+local M = { _VERSION = '0.3.11' }
 
 M.MENU_FONT_PX = 14.0
+-- The longest mimgui SLEEP with a frame held: how late a held overlay can
+-- change (about one 60 Hz frame).
+M.SLEEP_MS = 16
+-- The sleep with nothing to show (no window visible, no toast, no pointer):
+-- how late a menu can open or an overlay's conditions can turn true. Each
+-- tick costs about the same however little it does.
+M.IDLE_MS = 33
 
 -- fonts = false: the menu draws in mimgui's own face (Fonts[0]), scaled by
 -- FontGlobalScale. That face is baked at 14 px times the DPI scale (mimgui's
@@ -301,6 +308,24 @@ end
 --- Size the windows, start the frame and wire it, once, after the windows are
 --- added. `hooks` may supply frame hooks (prepare, beforeFrame, afterWindows,
 --- afterModals, active) that close over later locals. -> the subscription
+-- /perf: why mimgui's updater stayed awake, one row per reason (calls a
+-- second, no time); returns 0 for Sleep to pass on.
+local perfModule
+local awakeKeys = {}
+local function awake(reason)
+    if perfModule == nil then
+        local ok, p = pcall(require, 'akacross.perf')
+        perfModule = ok and type(p) == 'table' and type(p.begin) == 'function' and p or false
+    end
+    if perfModule and perfModule.on then
+        local key = awakeKeys[reason]
+        if not key then key = 'thread:mimgui/awake: ' .. reason; awakeKeys[reason] = key end
+        local t, m = perfModule.begin()
+        perfModule.finish(key, t, m, true)
+    end
+    return 0
+end
+
 function App:start(hooks)
     local o, imgui, windows = self.o, self.imgui, self.windows
     for k, v in pairs(hooks or {}) do o[k] = v end
@@ -365,7 +390,11 @@ function App:start(hooks)
             if wanted then
                 if not c.ownWanted then return false end
                 if c.ownWanted() then
-                    if not c.lastInput or os.clock() - c.lastInput() < IDLE_AFTER then return false end
+                    -- a layout edit raises every mod's pointer; only the one under it is busy
+                    if not (windows.editAway and windows:editAway())
+                       and (not c.lastInput or os.clock() - c.lastInput() < IDLE_AFTER) then
+                        return false
+                    end
                 else
                     if not windows.pointerOver then return false end
                     local x, y = pointerAt()
@@ -378,6 +407,49 @@ function App:start(hooks)
     self.frame.OnHold = function()
         if not windows:hold() then app.forceFrame = true end
     end
+    -- mimgui IDLE: nothing open, pending or asking for the pointer, so the
+    -- tick's cursor update, Condition and hold would repeat the last answer.
+    -- A forced frame or a scale commit waits for the next real frame.
+    self.frame.Idle = function()
+        if o.alwaysFrame or not app.initialized then return false end
+        local c = o.cursor
+        if c and not (c.quiet and c.quiet()) then return false end
+        local idle = windows.idle ~= nil and windows:idle()
+        -- Sleep is asked next in the same tick and would only find the same
+        app.idleTick = idle and rawget(imgui, 'tick') or nil
+        return idle
+    end
+    --[[
+        mimgui SLEEP: with no pointer wanted, or somebody else's away from our
+        windows (chat, a dialog), the updater need not run every frame.
+        Nothing to show: look again in IDLE_MS. Overlays held: sleep until
+        the first refresh is due (at most SLEEP_MS), the host painting the
+        stuck frame meanwhile. A window opening, its conditions changing or
+        the pointer reaching a window is seen on the next wake.
+    ]]
+    self.frame.Sleep = function()
+        if o.alwaysFrame then return awake('frame') end
+        -- whether wait(ms) counts on in the pause menu is unproven: every frame there
+        if type(isPauseMenuActive) == 'function' and isPauseMenuActive() then return awake('pause') end
+        if app.idleTick ~= nil and app.idleTick == rawget(imgui, 'tick') then return M.IDLE_MS end
+        local c = o.cursor
+        if c and c.wanted and c.wanted() then
+            if not c.ownWanted or c.ownWanted() then return awake('own pointer') end
+            local x, y = pointerAt()
+            if not (x and windows.pointerOver) or windows:pointerOver(x, y, 16) then
+                return awake('foreign pointer')
+            end
+        end
+        if not (windows.needsFrame and windows.sleepFor) then return awake('old registry') end
+        if not windows:needsFrame() then return M.IDLE_MS end
+        -- a refused hold or a scale commit is owed a real frame
+        if app.forceFrame or app.scaleDirty then return awake('frame') end
+        local ms, why = windows:sleepFor(nil, M.SLEEP_MS)
+        if ms > 0 then return ms end
+        return awake(why or 'no hold')
+    end
+    self.frame.OnSleep = function() return windows.stick ~= nil and windows:stick() end
+    self.frame.OnStop = function() if windows.release then windows:release() end end
     if not o.deferCursor or self.wireOnStart then self:wire() end
     return self.frame
 end

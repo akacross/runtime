@@ -14,9 +14,13 @@
     (mods disagree: 0/1/2, 1/2/3); the numeric tables are exported to index
     with your own convention. Natives are injected (defaults from _G; the
     tests pass fakes).
+
+    Current mods measure and draw through akacross.draw (mimgui). The font
+    cache, measure and draw stay for mods built on runtime 1.0.2 or earlier
+    (autobind 1.8.32b75, hud 1.4.53, hitinformer 2.1.1, badge 0.4.8).
 ]]
 
-local M = { _VERSION = '0.4.3' }
+local M = { _VERSION = '0.5.1' }
 
 -- ---------------------------------------------------------------------------
 -- Natives

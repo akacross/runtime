@@ -26,7 +26,7 @@
     and before modals. The consumer owns OnFrame, compositor content, cursor
     registration and Escape routing. No state here is persisted.
 ]]
-local M = { _VERSION = '0.2.1' }
+local M = { _VERSION = '0.2.2' }
 local imgui = require('akacross.mimgui')
 local akui = require('akacross.ui')
 local imgui_funcs = require('akacross.imgui_funcs')
@@ -363,6 +363,12 @@ function M.new(deps)
     end
 
     local boxes = {}
+    local function pick(x, y)
+        for i = #boxes, 1, -1 do
+            local b = boxes[i]
+            if x >= b.vx1 and x <= b.vx2 and y >= b.vy1 and y <= b.vy2 then return b end
+        end
+    end
     local function render()
         if not editor:editing() then
             endDrag()
@@ -406,26 +412,20 @@ function M.new(deps)
             end
         end
         for i = #items + 1, #boxes do boxes[i] = nil end
-        local function pick()
-            for i = #boxes, 1, -1 do
-                local b = boxes[i]
-                if mx >= b.vx1 and mx <= b.vx2 and my >= b.vy1 and my <= b.vy2 then return b end
-            end
-        end
         if state.drag then
             local d = state.drag
             if not imgui.IsMouseDown(0) or overUi then endDrag()
             elseif d.legacy then call(deps.moveDrag, mx, my)
             else call(deps.setPosition, d.key, mx - d.dx, my - d.dy) end
         elseif imgui.IsMouseClicked(0) and not overUi then
-            local b = pick()
+            local b = pick(mx, my)
             state.selected = b and b.key or nil
             if b then
                 local legacy = call(deps.beginDrag, b.key, mx, my)
                 state.drag = {key = b.key, dx = mx - b.item.position.x, dy = my - b.item.position.y, legacy = legacy}
             end
         end
-        state.hovered = not overUi and pick() or nil
+        state.hovered = not overUi and pick(mx, my) or nil
         local inLayout = not state.standalone and deps.editWhen and call(deps.editWhen)
         local idle, idleFill = inLayout and pal.layoutIdle or pal.idle, inLayout and pal.layoutIdleFill or pal.idleFill
         -- The wheel over an element steps its size (the consumer clamps it).
@@ -458,6 +458,20 @@ function M.new(deps)
         if state.standalone then renderBar(sw) end
         if selectedBox and state.selected then renderPanel(selectedBox, boxes, pal, sw, sh)
         elseif state.selected then endDrag(); state.selected = nil end
+    end
+    --- The pointer at x, y needs real frames: by an outline, or a drag, the
+    --- panel or the Done bar is up.
+    function editor:busyAt(x, y, margin)
+        if state.standalone or state.selected or state.drag then return true end
+        margin = margin or 0
+        for i = 1, #boxes do
+            local b = boxes[i]
+            if x >= b.vx1 - margin and x <= b.vx2 + margin
+               and y >= b.vy1 - margin and y <= b.vy2 + margin then
+                return true
+            end
+        end
+        return false
     end
     function editor:render()
         local ok, err = pcall(render)
