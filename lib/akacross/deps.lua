@@ -1743,6 +1743,29 @@ end
     still parks while repairing and ends its chunk when loading failed.
     cfg.reload (default script:reload()) and cfg.loadOptions pass through.
 ]]
+--- released(m, workDir, entryHash) -> whether m's entry is the bytes it shipped
+local function released(m, workDir, entryHash)
+    if not (m.entry and m.entrySha256) then return true end
+    return (entryHash or deps.fileHash)(workDir .. '\\' .. m.entry:gsub('/', '\\')) == m.entrySha256
+end
+
+--[[
+    pinLeader(tag, manifests, workDir, supports, entryHash) -> the mod that
+    fetches a shared pin: the first name, in order, of the installed mods
+    that pin to `tag`. Every mod works it out alike, so one downloads and
+    the rest wait instead of overwriting each other's staged files.
+]]
+function deps.pinLeader(tag, manifests, workDir, supports, entryHash)
+    local names = {}
+    for _, m in ipairs(manifests or {}) do
+        if deps.runtimeRefOf(m) == tag and not deps.serves(supports, m) and released(m, workDir, entryHash) then
+            names[#names + 1] = m.mod
+        end
+    end
+    table.sort(names)
+    return names[1]
+end
+
 --[[
     bootPin(cfg) -> true while the pin is being fetched (the script reloads).
     Installs the pin loader when this release's manifest needs a runtime the
@@ -1757,6 +1780,8 @@ function deps.bootPin(cfg)
     local function say(fmt, ...) log(('[%s] ' .. fmt):format(cfg.label or cfg.mod:upper(), ...)) end
     local own = deps.loadManifest(libDir .. cfg.mod .. '\\manifest.lua')
     if not own or own.version ~= cfg.version then return false end
+    -- an entry that is not the released bytes (a working copy) is never pinned
+    if not released(own, workDir, cfg.entryHash) then return false end
     local ok, plan = pcall(deps.pinPlan, own, {libDir = libDir})
     if not ok then say('runtime pin check failed: %s', tostring(plan)) return false end
     pcall(deps.cleanPins, libDir, deps.installedManifests(workDir))
@@ -1776,12 +1801,35 @@ function deps.bootPin(cfg)
         state[key] = plan.tag
         createDirectory(stateDir)
         writeState(statePath, state)
-        say('needs runtime %s: fetching %d file(s) into lib\\%s\\%s', plan.tag, #plan.fetch, deps.PIN_DIR, plan.tag)
-        local items = {}
-        for _, f in ipairs(plan.fetch) do items[#items + 1] = {url = f.url, target = f.target, path = f.path, sha256 = f.sha256} end
-        deps.applyPlan(items, {log = function(s) say('%s', s) end}, function(done, message)
-            if done then say('runtime %s pin ready - reloading', plan.tag) cfg.reload()
-            else say('runtime %s pin failed: %s', plan.tag, tostring(message)) end
+        local function fetch()
+            say('needs runtime %s: fetching %d file(s) into lib\\%s\\%s', plan.tag, #plan.fetch, deps.PIN_DIR, plan.tag)
+            local items = {}
+            for _, f in ipairs(plan.fetch) do items[#items + 1] = {url = f.url, target = f.target, path = f.path, sha256 = f.sha256} end
+            deps.applyPlan(items, {log = function(s) say('%s', s) end}, function(done, message)
+                -- a failure reloads too: the next start runs stock
+                if done then say('runtime %s pin ready - reloading', plan.tag)
+                else say('runtime %s pin failed: %s - reloading', plan.tag, tostring(message)) end
+                cfg.reload()
+            end)
+        end
+        local supports = select(2, deps.installedRuntimeApi(libDir))
+        local leader = deps.pinLeader(plan.tag, deps.installedManifests(workDir), workDir, supports, cfg.entryHash) or cfg.mod
+        if leader == cfg.mod then fetch() return true end
+        -- another mod fetches this pin: wait for its files, else fetch after all
+        say('needs runtime %s: waiting for %s to fetch it', plan.tag, leader)
+        deps.thread(function()
+            local waited, limit = 0, cfg.pinWaitMs or 60000
+            while waited < limit do
+                wait(500)
+                waited = waited + 500
+                local okPlan, now = pcall(deps.pinPlan, own, {libDir = libDir})
+                if okPlan and now and #now.fetch == 0 then
+                    say('runtime %s pin ready - reloading', plan.tag)
+                    cfg.reload()
+                    return
+                end
+            end
+            fetch()
         end)
         return true
     end

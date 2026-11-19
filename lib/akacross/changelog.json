@@ -1,6 +1,16 @@
 {
     "entries": [
         {
+            "version": "1.2.0",
+            "api": 2,
+            "supports": [
+                2
+            ],
+            "changes": [
+                "akacross.render no longer measures or draws text: akacross.draw (mimgui) does. Mods built on an earlier runtime run on their own copy of the older runtime files until they update, so nothing breaks."
+            ]
+        },
+        {
             "version": "1.1.0",
             "api": 1,
             "supports": [
