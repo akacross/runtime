@@ -22,7 +22,7 @@
 script_name('akacross.perf_host')
 script_version('0.5.0')
 script_properties('work-in-pause')
-local _VERSION = '0.6.0'
+local _VERSION = '0.6.1'
 
 local perf = require('akacross.perf')
 local now = perf.now
@@ -277,6 +277,9 @@ function EXPORTS.report(name, clientRun, json)
 end
 
 function EXPORTS.running() return run end
+
+-- akacross.host_protocol: the current and oldest protocol this host answers
+function EXPORTS.protocol() return 1, 1 end
 
 -- ------------------------------------------------------------------ drawing
 local font

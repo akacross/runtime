@@ -1,7 +1,10 @@
 -- Only numbers and strings cross MoonLoader's Lua states. SHIPS: the host
 -- this module import()s, read from the source by the manifest generator.
 local SHIPS = { 'akacross/overlay_host.lua' } -- luacheck: ignore
-local M = {_VERSION = '0.2.7'}
+local M = {_VERSION = '0.2.8'}
+local okProtocol, protocol = pcall(require, 'akacross.host_protocol')
+-- the host protocol these calls belong to (akacross.host_protocol)
+M.PROTOCOL = 1
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -128,9 +131,14 @@ function M.new(name, priority, env)
         local ok, found, reason = pcall(connect)
         host = find()
         if ok and found and host then
-            api, hostId = found, host.id
-            verifyAt = clock() + M.VERIFY
-            return true
+            local fits, why = true, nil
+            if okProtocol then fits, why = protocol.check(found, M.PROTOCOL) end
+            if fits then
+                api, hostId = found, host.id
+                verifyAt = clock() + M.VERIFY
+                return true
+            end
+            reason = why
         end
         failed(ok and (reason or 'owner script not running') or found)
         return false

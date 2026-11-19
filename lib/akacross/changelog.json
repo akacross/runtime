@@ -1,6 +1,18 @@
 {
     "entries": [
         {
+            "version": "1.1.0",
+            "api": 1,
+            "supports": [
+                1
+            ],
+            "changes": [
+                "A mod built on an older runtime than the one installed keeps working: when the installed runtime no longer supports what the mod was built against, the mod runs on its own copy of the files that changed (lib/akacross-pinned/<version>) until it updates. Other mods are not affected, and the copy is deleted once no mod needs it.",
+                "Mod and runtime manifests record the runtime API level, so an update can tell which mods need a pinned copy.",
+                "The shared hosts (overlays, chat gate, /perf) report which protocol they speak. A mod they cannot serve draws on its own instead of failing."
+            ]
+        },
+        {
             "version": "1.0.3",
             "changes": [
                 "Mods with nothing on screen sleep instead of redrawing every frame, and the shared overlay asks the host less per frame, so idle mods cost less.",

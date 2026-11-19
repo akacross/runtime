@@ -28,7 +28,10 @@
 -- the manifest generator reads SHIPS from the source, so the path is a literal.
 local SHIPS = { 'akacross/perf_host.lua' } -- luacheck: ignore
 
-local M = {_VERSION = '0.2.4'}
+local M = {_VERSION = '0.2.5'}
+local okProtocol, protocol = pcall(require, 'akacross.host_protocol')
+-- the host protocol these calls belong to (akacross.host_protocol)
+M.PROTOCOL = 1
 M.HOST = 'akacross.perf_host'
 M.FLAG = 'akacross_perf'          -- SAMPFUNCS global: 0 off, N > 0 = run N
 
@@ -172,7 +175,9 @@ local function connect()
     nextConnect = t + 5000
     local ok, found = pcall(import, getWorkingDirectory() .. '\\lib\\akacross\\perf_host.lua')
     host = script.find(M.HOST)
-    if ok and found and host then api, hostId = found, host.id end
+    if ok and found and host and (not okProtocol or protocol.check(found, M.PROTOCOL)) then
+        api, hostId = found, host.id
+    end
     return api
 end
 

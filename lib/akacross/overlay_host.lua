@@ -6,7 +6,7 @@ script_properties('work-in-pause')
 
 -- /perf (akacross.perf): first, so it sees this script's waits and handlers. Inert until /perf.
 do local ok, perf = pcall(require, 'akacross.perf'); if ok then perf.setup{env = getfenv(1)} end end
-local _VERSION = '0.10.0'
+local _VERSION = '0.10.1'
 local imgui = require('akacross.mimgui')
 local bit = require('bit')
 local ffi = require('ffi')
@@ -180,6 +180,9 @@ end
 --- A present renews the script's declarations: a client declares a window
 --- only when something about it changed (asked through client:supports).
 function EXPORTS.presentRenews() return true end
+
+-- akacross.host_protocol: the current and oldest protocol this host answers
+function EXPORTS.protocol() return 1, 1 end
 
 -- hold(id, path) -> true when this script's last frame is painted again this
 -- frame (mimgui HOLD: the producer built no frame, so its draw data is still

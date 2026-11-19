@@ -18,7 +18,7 @@ script_version('0.2.1')
 -- /perf (akacross.perf): first, so it sees this script's waits and handlers. Inert until /perf.
 do local ok, perf = pcall(require, 'akacross.perf'); if ok then perf.setup{env = getfenv(1)} end end
 -- Not 'work-in-pause': nothing here needs to run while paused.
-local _VERSION = '0.3.0'
+local _VERSION = '0.3.1'
 
 local core = require('akacross.chat_gate_core').new()
 local hookM = require('akacross.chat_hook')
@@ -113,6 +113,9 @@ function EXPORTS.replace(color, text, newColor, newText)
     return core:replace(color, text, newColor, newText)
 end
 function EXPORTS.version() return _VERSION end
+
+-- akacross.host_protocol: the current and oldest protocol this host answers
+function EXPORTS.protocol() return 1, 1 end
 
 function onScriptTerminate(s)
     -- By id: two handles to the same script need not be the same object.

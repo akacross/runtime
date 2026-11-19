@@ -22,7 +22,7 @@
 ]]
 
 local deps = {}
-deps._VERSION = '0.11.1'
+deps._VERSION = '0.12.0'
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -649,6 +649,195 @@ function deps.runtimeVersion(workDir)
     return meta and meta.version or nil
 end
 
+--[[
+    API levels and pinned runtimes (docs/RUNTIME_PINNING.md).
+
+    The runtime's API level goes up only when something is removed or changes
+    meaning. A changelog entry may carry "api" (an integer) and "supports"
+    (the levels the stock files still serve); the newest entry with "api"
+    decides, and no entry means level 1. The runtime manifest records `api`
+    and `supports`; a mod's manifest records `runtimeApi` and `runtimeRef`
+    (the runtime tag it was built against).
+
+    A mod whose runtimeApi the installed runtime does not support runs on a
+    pin: lib/akacross-pinned/<runtimeRef>/ holds the Lua files whose hash
+    differs from lib/akacross, fetched from the mod's manifest URLs, and a
+    loader in that mod's Lua state serves them. deps.lua and DLLs are never
+    pinned: they stay backward compatible.
+]]
+deps.PIN_DIR = 'akacross-pinned'
+
+local function readText(path)
+    local f = io.open(path, 'rb')
+    if not f then return nil end
+    local text = f:read('*a')
+    f:close()
+    return text
+end
+
+--- runtimeApi(changelogText) -> api, supports
+function deps.runtimeApi(text)
+    if type(text) ~= 'string' then return 1, {1} end
+    local starts = {}
+    for at in text:gmatch('()"version"%s*:') do starts[#starts + 1] = at end
+    for i, at in ipairs(starts) do
+        local chunk = text:sub(at, (starts[i + 1] or #text + 1) - 1)
+        local api = tonumber(chunk:match('"api"%s*:%s*(%d+)'))
+        if api then
+            local supports = {}
+            local list = chunk:match('"supports"%s*:%s*%[([%d,%s]*)%]')
+            for n in (list or ''):gmatch('%d+') do supports[#supports + 1] = tonumber(n) end
+            if #supports == 0 then supports[1] = api end
+            return api, supports
+        end
+    end
+    return 1, {1}
+end
+
+--- installedRuntimeApi(libDir) -> api, supports (the manifest's, else the changelog's)
+function deps.installedRuntimeApi(libDir)
+    local m = deps.loadManifest(libDir .. deps.RUNTIME .. '\\manifest.lua')
+    if m and m.mod == deps.RUNTIME and type(m.api) == 'number' then
+        return m.api, (type(m.supports) == 'table' and #m.supports > 0) and m.supports or {m.api}
+    end
+    return deps.runtimeApi(readText(libDir .. deps.RUNTIME .. '\\changelog.json'))
+end
+
+--- serves(supports, m) -> whether a runtime supporting these levels can run mod manifest m
+function deps.serves(supports, m)
+    local need = tonumber(m and m.runtimeApi) or 1
+    for _, level in ipairs(supports or {1}) do
+        if level == need then return true end
+    end
+    return false
+end
+
+--- runtimeRefOf(m) -> the runtime tag m was built on: runtimeRef, else the
+--- tag most of its akacross URLs name (manifests from before runtimeRef).
+function deps.runtimeRefOf(m)
+    if type(m) ~= 'table' then return nil end
+    if m.runtimeRef then return m.runtimeRef end
+    local counts, best = {}, nil
+    for rel, f in pairs(m.files or {}) do
+        local tag = rel:sub(1, 9) == 'akacross/' and type(f) == 'table' and type(f.url) == 'string'
+            and f.url:match('/%-/raw/([%w%.%-]+)/lib/akacross/')
+        if tag then
+            counts[tag] = (counts[tag] or 0) + 1
+            if not best or counts[tag] > counts[best] or (counts[tag] == counts[best] and tag > best) then best = tag end
+        end
+    end
+    return best
+end
+
+--[[
+    pinPlan(m, opts) -> nil when the stock runtime serves m, else
+    {tag, dir, pinned = {rel = true}, fetch = {{path, url, sha256, target}}}
+      opts.libDir      lib\ with a trailing backslash
+      opts.supports    the installed runtime's levels (default: read them)
+      opts.hashOf(p)   sha256 of a full path (default deps.fileHash)
+]]
+function deps.pinPlan(m, opts)
+    opts = opts or {}
+    local libDir = opts.libDir
+    local supports = opts.supports or select(2, deps.installedRuntimeApi(libDir))
+    if type(m) ~= 'table' or deps.serves(supports, m) then return nil end
+    local tag = deps.runtimeRefOf(m)
+    if type(tag) ~= 'string' or not tag:find('^[%w%.%-]+$') then return nil end
+    local hashOf = opts.hashOf or function(p) return deps.fileHash(p) end
+    local dir = libDir .. deps.PIN_DIR .. '\\' .. tag .. '\\'
+    local plan = {tag = tag, dir = dir, pinned = {}, fetch = {}}
+    for rel, f in pairs(m.files or {}) do
+        if rel:sub(1, 9) == 'akacross/' and rel:find('%.lua$') and rel ~= 'akacross/deps.lua'
+            and type(f) == 'table' and f.sha256 then
+            local native = rel:gsub('/', '\\')
+            if hashOf(libDir .. native) ~= f.sha256 then
+                plan.pinned[rel] = true
+                if hashOf(dir .. native) ~= f.sha256 then
+                    plan.fetch[#plan.fetch + 1] = {path = rel, url = f.url, sha256 = f.sha256, target = dir .. native}
+                end
+            end
+        end
+    end
+    return plan
+end
+
+--- installPin(plan) - serve plan.pinned from plan.dir in this Lua state, ahead of lib\.
+function deps.installPin(plan)
+    local dir, pinned = plan.dir, plan.pinned
+    local function loader(name)
+        if type(name) ~= 'string' or not name:find('^akacross%.') then return nil end
+        local base = name:gsub('%.', '/')
+        for _, rel in ipairs({base .. '.lua', base .. '/init.lua'}) do
+            if pinned[rel] then
+                local chunk, err = loadfile(dir .. rel:gsub('/', '\\'))
+                if not chunk then return '\n\t' .. tostring(err) end
+                return chunk
+            end
+        end
+        return nil
+    end
+    table.insert(package.loaders, 2, loader)
+    for rel in pairs(pinned) do
+        local name = rel:gsub('/init%.lua$', ''):gsub('%.lua$', ''):gsub('/', '.')
+        package.loaded[name] = nil
+    end
+    deps.pinned = {tag = plan.tag, dir = dir, loader = loader}
+    return loader
+end
+
+--- The runtime tag this state runs on, when it is pinned.
+function deps.pinnedRuntime() return deps.pinned and deps.pinned.tag or nil end
+
+--[[
+    cleanPins(libDir, manifests) -> removed tags. A pin no installed manifest
+    still needs is deleted (files, then folders). removeDir(path) is injected
+    for tests; the default asks kernel32.
+]]
+local function defaultRemoveDir(path)
+    local ok, ffi = pcall(require, 'ffi')
+    if not ok then return false end
+    pcall(ffi.cdef, 'int RemoveDirectoryA(const char *path);')
+    local ok2, r = pcall(function() return ffi.C.RemoveDirectoryA(path) end)
+    return ok2 and r ~= 0
+end
+
+function deps.cleanPins(libDir, manifests, removeDir)
+    removeDir = removeDir or defaultRemoveDir
+    if type(findFirstFile) ~= 'function' then return {} end
+    local root = libDir .. deps.PIN_DIR .. '\\'
+    local supports = select(2, deps.installedRuntimeApi(libDir))
+    local keep = {}
+    for _, m in ipairs(manifests or {}) do
+        local tag = deps.runtimeRefOf(m)
+        if tag and not deps.serves(supports, m) then keep[tag] = true end
+    end
+    local function list(dir)
+        local out = {}
+        local handle, name = findFirstFile(dir .. '*')
+        while handle and name do
+            if name ~= '.' and name ~= '..' then out[#out + 1] = name end
+            name = findNextFile(handle)
+        end
+        if handle then findClose(handle) end
+        return out
+    end
+    local function wipe(dir)
+        for _, name in ipairs(list(dir)) do
+            local path = dir .. name
+            if not os.remove(path) then wipe(path .. '\\') end
+        end
+        removeDir(dir:sub(1, -2))
+    end
+    local removed = {}
+    for _, tag in ipairs(list(root)) do
+        if not keep[tag] then
+            wipe(root .. tag .. '\\')
+            removed[#removed + 1] = tag
+        end
+    end
+    return removed
+end
+
 -- Forward declarations: the hash cache reads the sync helpers' state files,
 -- defined further down.
 local readState, writeState
@@ -889,6 +1078,16 @@ function deps.checkManifest(m)
                 end
             end
         end
+    end
+    local function level(v) return v == nil or (type(v) == 'number' and v >= 1 and v == math.floor(v)) end
+    if not level(m.api) or not level(m.runtimeApi) then return nil, 'bad api level' end
+    if m.supports ~= nil then
+        if type(m.supports) ~= 'table' then return nil, 'bad supports' end
+        for _, v in ipairs(m.supports) do if not level(v) then return nil, 'bad supports' end end
+    end
+    -- runtimeRef names a folder under lib\akacross-pinned
+    if m.runtimeRef ~= nil and (type(m.runtimeRef) ~= 'string' or not m.runtimeRef:find('^[%w%.%-]+$')) then
+        return nil, 'bad runtimeRef'
     end
     return m
 end
@@ -1544,11 +1743,64 @@ end
     still parks while repairing and ends its chunk when loading failed.
     cfg.reload (default script:reload()) and cfg.loadOptions pass through.
 ]]
+--[[
+    bootPin(cfg) -> true while the pin is being fetched (the script reloads).
+    Installs the pin loader when this release's manifest needs a runtime the
+    installed one no longer supports, and deletes pins nothing needs. One
+    failed fetch runs a start on the stock runtime before trying again.
+]]
+function deps.bootPin(cfg)
+    local workDir = cfg.workDir or (type(getWorkingDirectory) == 'function' and getWorkingDirectory())
+    if not workDir then return false end
+    local libDir = workDir .. '\\lib\\'
+    local log = cfg.log or DEFAULT_LOG
+    local function say(fmt, ...) log(('[%s] ' .. fmt):format(cfg.label or cfg.mod:upper(), ...)) end
+    local own = deps.loadManifest(libDir .. cfg.mod .. '\\manifest.lua')
+    if not own or own.version ~= cfg.version then return false end
+    local ok, plan = pcall(deps.pinPlan, own, {libDir = libDir})
+    if not ok then say('runtime pin check failed: %s', tostring(plan)) return false end
+    pcall(deps.cleanPins, libDir, deps.installedManifests(workDir))
+    if not plan then return false end
+
+    local stateDir = workDir .. '\\config\\akacross'
+    local statePath = stateDir .. '\\sync.lua'
+    local state = readState(statePath)
+    local key = 'pin:' .. cfg.mod
+    if #plan.fetch > 0 then
+        if state[key] == plan.tag or type(lua_thread) ~= 'table' or type(downloadUrlToFile) ~= 'function' then
+            state[key] = nil
+            writeState(statePath, state)
+            say('runtime %s pin is incomplete - this start uses the stock runtime', plan.tag)
+            return false
+        end
+        state[key] = plan.tag
+        createDirectory(stateDir)
+        writeState(statePath, state)
+        say('needs runtime %s: fetching %d file(s) into lib\\%s\\%s', plan.tag, #plan.fetch, deps.PIN_DIR, plan.tag)
+        local items = {}
+        for _, f in ipairs(plan.fetch) do items[#items + 1] = {url = f.url, target = f.target, path = f.path, sha256 = f.sha256} end
+        deps.applyPlan(items, {log = function(s) say('%s', s) end}, function(done, message)
+            if done then say('runtime %s pin ready - reloading', plan.tag) cfg.reload()
+            else say('runtime %s pin failed: %s', plan.tag, tostring(message)) end
+        end)
+        return true
+    end
+    if state[key] then state[key] = nil; writeState(statePath, state) end
+    deps.installPin(plan)
+    say('runs on runtime %s (lib\\%s\\%s) until it updates', plan.tag, deps.PIN_DIR, plan.tag)
+    return false
+end
+
 function deps.boot(cfg)
     assert(type(cfg) == 'table' and cfg.mod and cfg.repo and cfg.ref and cfg.version and cfg.dependencies,
         'akacross.deps.boot: mod, repo, ref, version and dependencies are required')
     local libUrl = cfg.repo .. '/-/raw/' .. cfg.ref .. '/lib/'
     local script = cfg.script
+    local reload = cfg.reload or function() if script then script:reload() end end
+    if deps.bootPin{mod = cfg.mod, version = cfg.version, label = cfg.label, log = cfg.log,
+                    workDir = cfg.workDir, reload = reload} then
+        return nil, nil, true
+    end
     return deps.prepare{
         label        = cfg.label or cfg.mod:upper(),
         mod          = cfg.mod,

@@ -19,7 +19,10 @@
 -- The gate this module import()s, shipped with every mod that requires this
 -- file; the manifest generator reads SHIPS from the source.
 local SHIPS = { 'akacross/chat_gate.lua' } -- luacheck: ignore
-local M = {_VERSION = '0.2.2'}
+local M = {_VERSION = '0.2.3'}
+local okProtocol, protocol = pcall(require, 'akacross.host_protocol')
+-- the host protocol these calls belong to (akacross.host_protocol)
+M.PROTOCOL = 1
 -- pump() checks a connected gate this often (s): script.find each frame cost
 -- 0.04 ms and 64 KB/s. hide/replace still check before every mark.
 M.RECHECK = 0.5
@@ -72,7 +75,7 @@ function M.new(env)
         local ok, found = pcall(connect)
         host = find()
         tried = identity(host)
-        if ok and found and host then -- import's proxy: truthy, type unpromised
+        if ok and found and host and (not okProtocol or protocol.check(found, M.PROTOCOL)) then -- import's proxy: truthy, type unpromised
             local okEpoch, epoch = pcall(function() return found.epoch() end)
             api, hostId = found, host.id
             hostEpoch = okEpoch and type(epoch) == 'number' and epoch or nil
