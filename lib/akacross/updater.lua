@@ -30,7 +30,7 @@
     Most mods use the release flow below (M.release) instead.
 ]]
 
-local M = { _VERSION = '0.4.0' }
+local M = { _VERSION = '0.5.0' }
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -334,12 +334,13 @@ Release.__index = Release
 
 local STATE_DEFAULTS = {checkForUpdates = false, beta = false, branch = '', lastVersion = '', updateInProgress = false}
 
---- release{label, mod, version, scriptPath, repo, entry, channels,
+--- release{label, mod, version, scriptPath, repo, repos, entry, channels,
 --- defaultBranch, command, say, toast, log, reload, changeLog (or
 --- lib/<mod>/changelog.json; changeLogPath, decodeJson), onChannel,
 --- beforeInstall, legacy} -> the mod's release flow. `legacy` ->
 --- {beta, updateInProgress, lastVersion, branch}: read once, when
---- update.json is first written.
+--- update.json is first written. `repos` = {channel = repo} serves a
+--- channel from its own host; `repo` serves the rest.
 function M.release(o)
     assert(type(o) == 'table' and o.mod and o.version and (o.scriptPath or o.entryless) and o.repo and o.reload,
            'akacross.updater.release: mod, version, scriptPath, repo and reload are required')
@@ -465,7 +466,14 @@ function Release:setBranch(branch)
     if self.o.onChannel then pcall(self.o.onChannel, branch) end
 end
 
-function Release:branchUrl(branch) return ('%s/-/raw/%s/'):format(self.o.repo, branch or self:branch()) end
+function Release:repoOf(branch)
+    local repos = self.o.repos
+    return type(repos) == 'table' and repos[branch] or self.o.repo
+end
+function Release:branchUrl(branch)
+    branch = branch or self:branch()
+    return ('%s/-/raw/%s/'):format(self:repoOf(branch), branch)
+end
 function Release:url(name) return self:branchUrl() .. name end
 
 --- Beta on or off: the next check picks the channel (see check).
@@ -641,6 +649,10 @@ function Release:check(announce, callback)
             target = current
         else
             target = next(found)
+        end
+        -- beta on another host never stands in for an unreachable main
+        if target == 'beta' and not self.state.beta and self:repoOf('beta') ~= self:repoOf('main') then
+            target = nil
         end
         local content = target and found[target]
         if not content and self.o.entryless then

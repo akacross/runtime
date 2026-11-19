@@ -1,6 +1,16 @@
 {
     "entries": [
         {
+            "version": "1.2.1",
+            "api": 2,
+            "supports": [
+                2
+            ],
+            "changes": [
+                "A mod can serve each update channel from its own host (admintools: stable from Unity's server, testing from akacross). A testing host never stands in for an unreachable stable one."
+            ]
+        },
+        {
             "version": "1.2.0",
             "api": 2,
             "supports": [
