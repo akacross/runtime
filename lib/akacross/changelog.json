@@ -1,6 +1,16 @@
 {
     "entries": [
         {
+            "version": "1.2.2",
+            "api": 2,
+            "supports": [
+                2
+            ],
+            "changes": [
+                "Changing the UI scale no longer crashes the game when a mod's HUD measures text right after: the HUD's fonts are rebuilt along with the menu's instead of being read after they were freed."
+            ]
+        },
+        {
             "version": "1.2.1",
             "api": 2,
             "supports": [

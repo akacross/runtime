@@ -1,5 +1,5 @@
 -- Shared failure handling for rebuilding an mimgui font atlas on the render thread.
-local M = { _VERSION = '0.2.2' }
+local M = { _VERSION = '0.2.3' }
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -93,6 +93,12 @@ function Atlas:rebuild()
         self.imgui.InvalidateFontsTexture()
         local fonts = self.imgui.GetIO().Fonts
         fonts:Clear()
+        -- Clear() freed every face in this state's atlas, akacross.draw's
+        -- HUD faces too: tell it before anything can measure through one.
+        local drawImgui = package.loaded['akacross.draw_imgui']
+        if type(drawImgui) == 'table' and drawImgui.atlasCleared then
+            drawImgui.atlasCleared()
+        end
         self.build(fonts)
         self.imgui.CreateFontsTexture()
     end)

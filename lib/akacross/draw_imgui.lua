@@ -14,7 +14,7 @@
     draw"). Metrics differ slightly from GDI's.
 ]]
 
-local M = { _VERSION = '0.5.0' }
+local M = { _VERSION = '0.5.1' }
 -- Logs through akacross.log when it loads, else print.
 local L do
     local ok, logM = pcall(require, 'akacross.log')
@@ -921,6 +921,26 @@ function M.present() end
 --- pending() -> true while text is waiting to be baked into the atlas: the
 --- next frame has to be built (the bake runs before NewFrame), not held.
 function M.pending() return #pending > 0 end
+
+--[[
+    atlasCleared() - someone cleared this state's atlas. akacross.font_atlas
+    re-bakes the menu faces with Fonts:Clear() on every UI-scale commit (the
+    Apply button, a resolution or DPI change), and Clear() frees every ImFont
+    in the atlas, ours included. Each entry's pointer then dangles: the next
+    measure or draw through it reads freed memory and faults cimguidx9
+    (faults.log 2026-11-20 01:06:11, autobind's "Peds: 2" element). Forget
+    every pointer and queue every face again; the next before-frame bakes
+    them, and until then drawableOf answers nil (nothing drawn, width 0).
+]]
+function M.atlasCleared()
+    baked = 0
+    for _, entry in pairs(entries) do
+        entry.imfont, entry.usable, entry.bakeSize = nil, nil, nil
+        entry.height, entry.retries = 0, nil
+        pending[#pending + 1] = entry
+    end
+    draw.invalidate()
+end
 
 --- {entries =, baked =, handles =, pending =, specs =, refs =} for
 --- diagnostics: specs are the distinct fonts held, refs their holders.
