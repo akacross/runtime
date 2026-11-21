@@ -22,7 +22,7 @@
 ]]
 
 local deps = {}
-deps._VERSION = '0.12.0'
+deps._VERSION = '0.12.1'
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -1382,70 +1382,103 @@ end
     cfg.log, cfg.validate(item, stagedPath) -> ok, why  (extra per-item checks,
     e.g. an entry must carry the advertised version)
     cfg.beforeInstall()  once everything validated, before the first install
-    cfg.timeoutMs        default 60000
+    cfg.timeoutMs        default 60000: the time allowed with no download
+                         finishing
+    cfg.concurrency      downloads at once, default 6
+    cfg.partial          install every item that validated even when others
+                         failed (each item stands alone: not for an entry)
 
-    onDone(ok, message, installedCount)
+    onDone(ok, message, installedCount, result): result.installed and
+    result.failed list the items
 ]]
 function deps.applyPlan(items, cfg, onDone)
     cfg = cfg or {}
     local log = cfg.log or DEFAULT_LOG
-    if #items == 0 then onDone(true, 'nothing to do', 0) return end
+    if #items == 0 then onDone(true, 'nothing to do', 0, {installed = {}, failed = {}}) return end
 
-    local total, arrived = #items, 0
+    local total, finished = #items, 0
     for _, item in ipairs(items) do
         item.staging = item.target .. '.new'
+        item.arrived, item.finished = nil, nil
         os.remove(item.staging)
         local folder = item.target:match('^(.*)[\\/][^\\/]+$')
         if folder then createDirectory(folder) end
     end
     local timeoutMs = cfg.timeoutMs or 60000
+    local concurrency = math.max(1, cfg.concurrency or 6)
 
-    local function discard()
-        for _, item in ipairs(items) do os.remove(item.staging) end
+    -- status 6 (end of data) means it arrived; 58 (end of download) comes
+    -- after every download, failed or not, and frees its slot
+    local nextItem, start = 1, nil
+    local function finish(item)
+        if item.finished then return end
+        item.finished = true
+        finished = finished + 1
+        start()
+    end
+    start = function()
+        while nextItem <= total and nextItem - 1 - finished < concurrency do
+            local item = items[nextItem]
+            nextItem = nextItem + 1
+            log('downloading ' .. item.url)
+            downloadUrlToFile(item.url, item.staging, function(_, status)
+                if status == 6 then item.arrived = true; finish(item)
+                elseif status == 58 then finish(item) end
+            end)
+        end
     end
 
-    -- One thread owns the batch; a download that never completes ends it as
-    -- a failure.
+    local function fail(failed, message, count, installed)
+        for _, item in ipairs(failed) do os.remove(item.staging) end
+        onDone(false, message, count, {installed = installed or {}, failed = failed})
+    end
+
+    -- One thread owns the batch; downloads that stop finishing end it.
     deps.thread(function()
-        local waited = 0
-        while arrived < total and waited < timeoutMs do
+        local waited, seen = 0, -1
+        while finished < total and waited < timeoutMs do
             wait(100)
-            waited = waited + 100
-        end
-        if arrived < total then
-            discard()
-            onDone(false, ('timed out: %d of %d downloads arrived'):format(arrived, total), 0)
-            return
+            if finished ~= seen then seen, waited = finished, 0 else waited = waited + 100 end
         end
         wait(250) -- settle: status 6 fires before the handle closes
 
+        local good, failed, why1 = {}, {}, nil
+        local function reject(item, why)
+            failed[#failed + 1] = item
+            item.why = why
+            why1 = why1 or ('%s failed validation (%s)'):format(item.url, tostring(why))
+        end
         local hashItems, hashPaths = {}, {}
         for _, item in ipairs(items) do
-            local ok, why
-            for _ = 1, 8 do
-                ok, why = deps.validate(item.staging)
-                if ok or (why ~= 'empty file' and why ~= 'unreadable') then break end
-                wait(250)
-            end
-            if not ok then
-                discard()
-                onDone(false, ('%s failed validation (%s)'):format(item.url, tostring(why)), 0)
-                return
-            end
-            if item.sha256 then
-                hashItems[#hashItems + 1] = item
-                hashPaths[#hashPaths + 1] = item.staging
+            if not item.arrived then
+                reject(item, item.finished and 'download failed' or 'timed out')
+            else
+                local ok, why
+                for _ = 1, 8 do
+                    ok, why = deps.validate(item.staging)
+                    if ok or (why ~= 'empty file' and why ~= 'unreadable') then break end
+                    wait(250)
+                end
+                if not ok then reject(item, why)
+                else
+                    good[#good + 1] = item
+                    if item.sha256 then
+                        hashItems[#hashItems + 1] = item
+                        hashPaths[#hashPaths + 1] = item.staging
+                    end
+                end
             end
         end
 
         -- Hashing can be CPU-heavy (the pure-Lua fallback): off the game thread.
-        local hashes = hashStagedFiles(hashPaths)
-        local hashIndex = 0
-        for _, item in ipairs(items) do
+        local hashes = #hashPaths > 0 and hashStagedFiles(hashPaths) or {}
+        local hashOf = {}
+        for i, item in ipairs(hashItems) do hashOf[item] = hashes[i] or false end
+        local valid = {}
+        for _, item in ipairs(good) do
             local ok, why = true, nil
             if item.sha256 then
-                hashIndex = hashIndex + 1
-                local actual = hashes[hashIndex]
+                local actual = hashOf[item]
                 if not actual then
                     ok, why = false, 'cannot hash the download'
                 elseif actual ~= item.sha256 then
@@ -1454,37 +1487,41 @@ function deps.applyPlan(items, cfg, onDone)
                 end
             end
             if ok and cfg.validate then ok, why = cfg.validate(item, item.staging) end
-            if not ok then
-                discard()
-                onDone(false, ('%s failed validation (%s)'):format(item.url, tostring(why)), 0)
-                return
-            end
+            if ok then valid[#valid + 1] = item else reject(item, why) end
         end
 
-        if cfg.beforeInstall then cfg.beforeInstall() end
-        local count = 0
-        for _, item in ipairs(items) do
+        if #failed > 0 and not cfg.partial then
+            local arrivedCount = 0
+            for _, item in ipairs(items) do if item.arrived then arrivedCount = arrivedCount + 1 end end
+            local message = arrivedCount < total
+                and ('timed out: %d of %d downloads arrived'):format(arrivedCount, total) or why1
+            fail(items, message, 0)
+            return
+        end
+
+        if #valid > 0 and cfg.beforeInstall then cfg.beforeInstall() end
+        local installed = {}
+        for _, item in ipairs(valid) do
             local ok, err = deps.installFile(item.staging, item.target)
-            if not ok then
-                discard()
-                onDone(false, ('could not install %s (%s)'):format(item.target, tostring(err)), count)
+            if ok then
+                installed[#installed + 1] = item
+                log('installed ' .. item.target)
+            elseif cfg.partial then
+                reject(item, ('could not install (%s)'):format(tostring(err)))
+                why1 = ('could not install %s (%s)'):format(item.target, tostring(err))
+            else
+                fail(items, ('could not install %s (%s)'):format(item.target, tostring(err)), #installed, installed)
                 return
             end
-            count = count + 1
-            log('installed ' .. item.target)
         end
-        onDone(true, 'installed', count)
+        if #failed > 0 then
+            fail(failed, ('%d of %d file(s) failed; first: %s'):format(#failed, total, tostring(why1)), #installed, installed)
+            return
+        end
+        onDone(true, 'installed', #installed, {installed = installed, failed = {}})
     end)
 
-    for _, item in ipairs(items) do
-        log('downloading ' .. item.url)
-        downloadUrlToFile(item.url, item.staging, function(_, status)
-            if status == 6 and not item.arrived then
-                item.arrived = true
-                arrived = arrived + 1
-            end
-        end)
-    end
+    start()
 end
 
 -- ---------------------------------------------------------------------------
@@ -1581,6 +1618,22 @@ function deps.fallbackFiles(cfg, stale)
         end
     end
     return out, urls
+end
+
+deps.RUNTIME_RELEASES = 'https://gitlab.com/akacross/runtime/-/releases'
+
+--- repairNotice(label, count, message): a failed repair said in chat once
+--- SA-MP is up; the script stays parked, so the log alone went unseen
+function deps.repairNotice(label, count, message)
+    if type(isSampLoaded) ~= 'function' or type(sampAddChatMessage) ~= 'function' then return end
+    deps.thread(function()
+        if not isSampLoaded() then return end
+        while not isSampAvailable() do wait(500) end
+        sampAddChatMessage(('[%s] could not download %d library file(s): %s'):format(label, count, tostring(message)),
+            FATAL_COLOR)
+        sampAddChatMessage(('[%s] restart the game to try again, or install the shared runtime from %s')
+            :format(label, deps.RUNTIME_RELEASES), FATAL_COLOR)
+    end)
 end
 
 function deps.sync(cfg)
@@ -1688,28 +1741,38 @@ function deps.sync(cfg)
     if cleared then writeState(statePath, state) end
     if #plan.fetch == 0 then return false end
 
-    local items, attempted = {}, {}
+    local items = {}
     for _, f in ipairs(plan.fetch) do
         if state['file:' .. f.path] == f.url then
             say('lib/%s is still unsuitable after fetching %s - not retrying', f.path, f.url)
         else
             items[#items + 1] = {url = f.url, target = libDir .. f.path:gsub('/', '\\'), path = f.path, sha256 = f.sha256}
-            attempted[#attempted + 1] = f
             say('lib/%s %s -> %s (for %s)', f.path, tostring(f.installed or 'missing'), tostring(f.version), f.from)
         end
     end
     if #items == 0 then return false end
-    for _, f in ipairs(attempted) do state['file:' .. f.path] = f.url end
-    createDirectory(stateDir)
-    writeState(statePath, state)
 
-    deps.applyPlan(items, {log = function(s) say('%s', s) end}, function(ok, message)
+    -- A file is marked once it is installed: the loop guard is for a served
+    -- copy that installs and still does not satisfy. A failed download is
+    -- not marked, so the next start tries it again.
+    deps.applyPlan(items, {log = function(s) say('%s', s) end, partial = true}, function(ok, message, count, result)
+        local now = readState(statePath)
+        for _, item in ipairs(result and result.installed or {}) do now['file:' .. item.path] = item.url end
+        for _, item in ipairs(result and result.failed or {}) do now['file:' .. item.path] = nil end
+        createDirectory(stateDir)
+        writeState(statePath, now)
         if ok then
             say('libraries repaired - reloading')
             cfg.reload()
-        else
-            say('repair failed: %s', message)
+            return
         end
+        say('repair failed: %s', message)
+        if (count or 0) > 0 then
+            say('%d file(s) installed - reloading to fetch the rest', count)
+            cfg.reload()
+            return
+        end
+        deps.repairNotice(cfg.label, #items, message)
     end)
     return true
 end

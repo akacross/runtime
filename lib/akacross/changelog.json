@@ -1,6 +1,18 @@
 {
     "entries": [
         {
+            "version": "1.2.4",
+            "api": 2,
+            "supports": [
+                2
+            ],
+            "changes": [
+                "A mod whose shared files failed to download no longer gives up for good. Only files that installed are remembered, so a failed download is tried again at the next start (before, one failed batch left the mod saying \"not retrying\" on every launch).",
+                "Files that downloaded are installed even when others fail, and the mod reloads to fetch the rest. Downloads run 6 at a time, and the time limit counts from the last finished download.",
+                "When a repair fails, chat says so and links the shared runtime download, instead of the mod staying silent."
+            ]
+        },
+        {
             "version": "1.2.3",
             "api": 2,
             "supports": [
