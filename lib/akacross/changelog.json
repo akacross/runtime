@@ -1,6 +1,16 @@
 {
     "entries": [
         {
+            "version": "1.2.3",
+            "api": 2,
+            "supports": [
+                2
+            ],
+            "changes": [
+                "When menus cannot load because Windows is missing the DirectX or Visual C++ runtime, chat now names what's missing and opens the download pages (once per game launch). The error in the log names it too."
+            ]
+        },
+        {
             "version": "1.2.2",
             "api": 2,
             "supports": [

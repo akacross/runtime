@@ -1,4 +1,4 @@
-local M = {_VERSION = '0.1.4'}
+local M = {_VERSION = '0.1.5'}
 local selected, instance
 local builds = {
     ['1.72'] = 'akacross.mimgui.v1_72',
@@ -17,6 +17,20 @@ local function installGate(dx9, imguiM, version)
     else
         M.gateError = gateM
     end
+end
+
+-- A DLL that will not load usually lacks a Windows runtime: name it in the
+-- error and point the player at the installer.
+local function explain(err, version)
+    local okP, prereqs = pcall(require, 'akacross.mimgui.prereqs')
+    if not okP or not getWorkingDirectory then return err end
+    local dir = 'v' .. version:gsub('%.', '_')
+    local dll = getWorkingDirectory() .. '\\lib\\akacross\\mimgui\\' .. dir .. '\\cimguidx9_' .. dir
+    local okD, result = pcall(prereqs.diagnose, err, dll)
+    if not okD or not result then return err end
+    M.prereqs = result
+    prereqs.notify(result)
+    return tostring(err) .. ' -- ' .. result.text
 end
 
 -- Call before importing any UI module to override settings for one script.
@@ -41,7 +55,9 @@ function M.load(version)
         return instance
     end
     selected = version
-    instance = require(builds[version])
+    local okLoad, loaded = pcall(require, builds[version])
+    if not okLoad then error(explain(loaded, version), 0) end
+    instance = loaded
     -- The code here is 1.72 API: bridge 1.92.8's names, stroke argument order
     -- and texture handles (compat72) before any UI module loads.
     if version == '1.92.8' then
