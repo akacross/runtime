@@ -1,6 +1,16 @@
 {
     "entries": [
         {
+            "version": "1.2.5",
+            "api": 2,
+            "supports": [
+                2
+            ],
+            "changes": [
+                "Unity Roleplay badge colours: NOOSE, LSPD, Donor and No Badge."
+            ]
+        },
+        {
             "version": "1.2.4",
             "api": 2,
             "supports": [

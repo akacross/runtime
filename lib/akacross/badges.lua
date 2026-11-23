@@ -8,7 +8,7 @@
     a colour means and a wrong badge looks confident.
 ]]
 
-local M = { _VERSION = '0.2.1' }
+local M = { _VERSION = '0.2.2' }
 
 -- Also for the side effect: akacross.colors installs the clr_* globals used
 -- below.
@@ -31,9 +31,12 @@ M.lists = {
         {color = clr_ORANGE,          label = 'Prisoner'},
         {color = clr_WHITE,           label = 'No Badge'},
     },
-    -- Unity Roleplay: empty until its colours are captured (NGG's script; a
-    -- borrowed colour would draw a wrong badge).
-    urp = {},
+    urp = {
+        {color = clr_NOOSE,           label = 'NOOSE'},
+        {color = clr_TEAM_BLUE_COLOR, label = 'LSPD'},
+        {color = clr_DONOR,           label = 'Donor'},
+        {color = clr_WHITE,           label = 'No Badge'},
+    }
 }
 
 --- The list for a profile, or nil. Never a fallback: see the header.
