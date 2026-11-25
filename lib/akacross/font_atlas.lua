@@ -1,5 +1,5 @@
 -- Shared failure handling for rebuilding an mimgui font atlas on the render thread.
-local M = { _VERSION = '0.2.3' }
+local M = { _VERSION = '0.2.4' }
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -7,13 +7,15 @@ local DEFAULT_LOG do
 end
 local Atlas = {}
 Atlas.__index = Atlas
+-- Every atlas made in this state, for compact().
+local instances = setmetatable({}, {__mode = 'k'})
 
 function M.new(opts)
     assert(type(opts) == 'table', 'akacross.font_atlas: options required')
     assert(type(opts.imgui) == 'table', 'akacross.font_atlas: imgui required')
     assert(type(opts.scale) == 'table', 'akacross.font_atlas: scale required')
     assert(type(opts.build) == 'function', 'akacross.font_atlas: build(fonts) required')
-    return setmetatable({
+    local atlas = setmetatable({
         imgui = opts.imgui,
         scale = opts.scale,
         build = opts.build,
@@ -23,6 +25,18 @@ function M.new(opts)
         baked = nil,
         disabled = false,
     }, Atlas)
+    instances[atlas] = true
+    return atlas
+end
+
+-- compact() -> true when this state's one atlas was rebuilt, which drops the
+-- faces akacross.draw_imgui no longer holds. With none or several it does
+-- nothing: a second atlas's Clear() would free the first one's faces.
+function M.compact()
+    local only, n = nil, 0
+    for atlas in pairs(instances) do only, n = atlas, n + 1 end
+    if n ~= 1 then return false end
+    return only:rebuild() == true
 end
 
 function M.firstExisting(paths, exists)

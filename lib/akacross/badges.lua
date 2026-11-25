@@ -8,7 +8,7 @@
     a colour means and a wrong badge looks confident.
 ]]
 
-local M = { _VERSION = '0.2.2' }
+local M = { _VERSION = '0.2.3' }
 
 -- Also for the side effect: akacross.colors installs the clr_* globals used
 -- below.
@@ -18,24 +18,32 @@ local colors = require('akacross.colors')
 -- the server, and "matched, nothing to show" is not "no match".
 M.lists = {
     hrp = {
-        {color = clr_TEAM_BLUE_COLOR, label = 'LSPD'},
-        {color = clr_TEAM_FBI_COLOR,  label = 'FBI'},
-        {color = clr_ARES,            label = 'ARES'},
-        {color = clr_GOV,             label = 'GOV'},
-        {color = clr_SASD,            label = 'SASD'},
-        {color = clr_TEAM_MED_COLOR,  label = 'LSFMD'},
-        {color = clr_TEAM_NEWS_COLOR, label = 'SANEWS'},
-        {color = clr_DD,              label = 'DD'},
-        {color = clr_YELLOW,          label = 'PB'},
-        {color = clr_TWRED,           label = 'MW'},
-        {color = clr_ORANGE,          label = 'Prisoner'},
-        {color = clr_WHITE,           label = 'No Badge'},
+        {color = clr_TEAM_BLUE_COLOR,       label = 'LSPD'},
+        {color = clr_TEAM_FBI_COLOR,        label = 'FBI'},
+        {color = clr_ARES,                  label = 'ARES'},
+        {color = clr_GOV,                   label = 'GOV'},
+        {color = clr_SASD,                  label = 'SASD'},
+        {color = clr_TEAM_MED_COLOR,        label = 'LSFMD'},
+        {color = clr_TEAM_NEWS_COLOR,       label = 'SANEWS'},
+        {color = clr_DD,                    label = 'DD'},
+        {color = clr_YELLOW,                label = 'PB'},
+        {color = clr_TWRED,                 label = 'MW'},
+        {color = clr_ORANGE,                label = 'Prisoner'},
+        {color = clr_WHITE,                 label = 'No Badge'},
     },
     urp = {
-        {color = clr_NOOSE,           label = 'NOOSE'},
-        {color = clr_TEAM_BLUE_COLOR, label = 'LSPD'},
-        {color = clr_DONOR,           label = 'Donor'},
-        {color = clr_WHITE,           label = 'No Badge'},
+        {color = clr_TEAM_BLUE_COLOR,       label = 'LSPD'},
+        {color = clr_NOOSE,                 label = 'NOOSE'},
+        {color = clr_LSFMD,                 label = 'LSFMD'},
+        {color = clr_WHITE,                 label = 'No Badge'},
+        {color = clr_PATRON,                label = 'Patron'},
+        {color = clr_VIP,                   label = 'VIP'},
+        {color = clr_REDPB,                 label = 'Red Team'},
+        {color = clr_BLUEPB,                label = 'Blue Team'},
+        {color = clr_FFAPB,                 label = 'Paintball'},
+        {color = clr_ZOMBIE,                label = 'Zombie'},
+        {color = clr_ORANGE,                label = 'IC Jail'},
+        {color = clr_TEAM_APRISON_COLOR,    label = 'OOC Jail'},
     }
 }
 

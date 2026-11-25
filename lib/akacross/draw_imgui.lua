@@ -7,14 +7,15 @@
 
     Text: a font family resolves to a FILE through akacross.fonts (bold and
     italics pick another file); border, shadow, underline and strikeout are
-    drawn here. The atlas is append-only - Fonts:Clear() would destroy
-    mimgui's font and every other module's - so faces are deduped by file and
-    size, and a spec released before the next rebuild is never baked. A face
-    that bakes with no glyphs is refused (see "A baked face that cannot
-    draw"). Metrics differ slightly from GDI's.
+    drawn here. ImGui cannot remove one face, so faces are deduped by file and
+    size, a new size of a baked face waits SETTLE_S before it bakes (drawn
+    meanwhile with the nearest baked size), and once COMPACT_DEAD faces nobody
+    holds are in the atlas, akacross.font_atlas rebuilds it with the live ones
+    only (see "Compaction"). A face that bakes with no glyphs is refused (see
+    "A baked face that cannot draw"). Metrics differ slightly from GDI's.
 ]]
 
-local M = { _VERSION = '0.5.1' }
+local M = { _VERSION = '0.6.0' }
 -- Logs through akacross.log when it loads, else print.
 local L do
     local ok, logM = pcall(require, 'akacross.log')
@@ -242,9 +243,15 @@ local BOLD, ITALICS = 0x1, 0x2
 local BORDER, SHADOW, UNDERLINE, STRIKEOUT = 0x4, 0x8, 0x10, 0x20
 local DRAW_FLAGS = BORDER + SHADOW + UNDERLINE + STRIKEOUT
 
--- A backstop: baked faces are never reclaimed, and a size slider could ask for
--- hundreds. Past it, an ask gets the closest face already baked.
+-- A backstop between compactions. Past it, an ask gets the closest face
+-- already baked.
 local MAX_FONTS = 64
+-- A new size of a face that is already baked waits this long before it bakes,
+-- so a slider or a wheel resize does not bake every size it passes.
+local SETTLE_S = 0.35
+-- Faces in the atlas that no held entry uses (a size left behind, a re-bake's
+-- old face). At this many, the atlas is rebuilt before the next bake.
+local COMPACT_DEAD = 8
 
 local entries = {}    -- file\0size -> {file, size, imfont, refs, height, key}
 local handles = {}    -- file\0size\0flags -> {entry, flags, refs, key}
@@ -253,6 +260,9 @@ local pending = {}    -- entries wanting a bake
 -- file: coverage does not depend on the size, so no other size retries one.
 local glyphless = {}
 local baked = 0
+-- Faces this module added to the atlas since it was last cleared.
+local atlasFaces = 0
+local compactions = 0
 local cappedWarned = false
 
 -- imgui keeps a pointer to the glyph ranges for the atlas's life (mimgui does
@@ -395,7 +405,7 @@ local function entryFor(family, configSize, flags, file, faceKey)
     end
 
     entry = {file = file, family = family, configSize = configSize, flags = flags,
-             faceKey = faceKey, key = key,
+             faceKey = faceKey, key = key, askedAt = os.clock(),
              bakeSize = nil, imfont = nil, refs = 0, height = 0}
     entries[key] = entry
     pending[#pending + 1] = entry
@@ -570,13 +580,37 @@ local function rejectGlyphless()
     end
 end
 
+-- The nearest usable baked size of the same file, for an entry still waiting
+-- to bake. Cached on the entry while it stays usable.
+local function standIn(entry)
+    local stand = entry.stand
+    if stand and stand.imfont ~= nil and stand.usable == true and entries[stand.key] == stand then
+        return stand
+    end
+    local want, best, bestGap = entry.configSize, nil, nil
+    for _, e in pairs(entries) do
+        if e ~= entry and e.file == entry.file and e.imfont ~= nil and e.usable == true then
+            local gap = math.abs(e.configSize - want)
+            if not bestGap or gap < bestGap then best, bestGap = e, gap end
+        end
+    end
+    entry.stand = best
+    return best
+end
+
 -- The gate before AddTextFontPtr, which dereferences the face unchecked: only
 -- `usable == true` (set once the texture is built) may draw or measure.
+-- -> the face, the pixel size to draw it at, and the entry it stands for. An
+-- entry waiting to bake draws with its stand-in scaled to its own size.
 local function drawableOf(handle)
     if type(handle) ~= 'table' then return nil end
     local entry = handle.entry
-    if entry == nil or entry.imfont == nil or entry.usable ~= true then return nil end
-    return entry
+    if entry == nil then return nil end
+    if entry.imfont ~= nil and entry.usable == true then return entry.imfont, entry.bakeSize, entry end
+    if entry.imfont ~= nil then return nil end
+    local stand = standIn(entry)
+    if stand == nil then return nil end
+    return stand.imfont, desiredBakeSize(entry), entry, stand
 end
 
 -- An unopenable file hits IM_ASSERT(0) in AddFontFromFileTTF; a stat is cheaper
@@ -589,8 +623,35 @@ end
 
 -- Bake everything pending, then rebuild the texture once (one re-rasterise
 -- and upload per frame that changed anything).
+--[[
+    Compaction. ImFontAtlas cannot drop one face, and mimgui rebuilds the
+    whole texture from every face added, so faces left behind by a resize keep
+    their glyphs forever: on 2026-11-23 a font size slider left 79 faces and
+    8192 x 8192 and 8192 x 4096 atlases (384 MB), and DXVK ran out of memory.
+    akacross.font_atlas clears and rebuilds the atlas (its menu faces, then
+    atlasCleared() here, which keeps only held entries). Only one font_atlas in
+    this state can do it: a second one's Clear() would free the first's faces.
+]]
+local function compactIfDead()
+    local live = 0
+    for _, e in pairs(entries) do
+        if e.imfont ~= nil and e.refs > 0 then live = live + 1 end
+    end
+    if atlasFaces - live < COMPACT_DEAD then return false end
+    local fontAtlas = package.loaded['akacross.font_atlas']
+    if type(fontAtlas) ~= 'table' or not fontAtlas.compact then return false end
+    local dead = atlasFaces - live
+    if fontAtlas.compact() then
+        compactions = compactions + 1
+        L.line(('atlas rebuilt: %d faces nobody used are gone, %d kept'):format(dead, live))
+        return true
+    end
+    return false
+end
+
 local function buildAtlas()
     if #pending == 0 then return end
+    compactIfDead()
 
     -- Before NewFrame: adding a font while Fonts->Locked (NewFrame to EndFrame)
     -- is an assert.
@@ -609,9 +670,15 @@ local function buildAtlas()
     local added = 0
     -- Kept apart from `pending` (cleared below): ratios are learned from these.
     local justBaked = {}
+    -- New sizes still settling: back in the queue after this pass.
+    local waiting = {}
+    local now = os.clock()
     for i = 1, #pending do
         local entry = pending[i]
-        if entry.refs > 0 and entries[entry.key] == entry and fileExists(entry.file) then
+        if entry.refs > 0 and entries[entry.key] == entry and entry.imfont == nil
+           and now - (entry.askedAt or 0) < SETTLE_S and standIn(entry) then
+            waiting[#waiting + 1] = entry
+        elseif entry.refs > 0 and entries[entry.key] == entry and fileExists(entry.file) then
             -- The size is decided here, where the native layer answers. An
             -- entry already baked comes back once its face ratio is learned and
             -- is re-baked at the corrected size (the old face stays in the atlas).
@@ -625,7 +692,9 @@ local function buildAtlas()
                     entry.imfont = font
                     entry.bakeSize = want
                     entry.height = 0          -- re-measured below, at the new size
+                    entry.stand = nil
                     baked = baked + 1
+                    atlasFaces = atlasFaces + 1
                     added = added + 1
                     justBaked[#justBaked + 1] = entry
                 elseif entry.imfont == nil then
@@ -639,7 +708,7 @@ local function buildAtlas()
             entries[entry.key] = nil
         end
     end
-    pending = {}
+    pending = waiting
 
     -- Baked without a native answer: up to five more passes (five frames).
     for _, entry in pairs(entries) do
@@ -698,8 +767,12 @@ local function buildAtlas()
 end
 
 function M.height(handle)
-    if type(handle) ~= 'table' then return 0 end
-    return handle.entry and handle.entry.height or 0
+    if type(handle) ~= 'table' or not handle.entry then return 0 end
+    local entry = handle.entry
+    if entry.height > 0 then return entry.height end
+    local _, size, _, stand = drawableOf(handle)
+    if stand and stand.height > 0 and stand.bakeSize then return stand.height * size / stand.bakeSize end
+    return 0
 end
 
 -- ---------------------------------------------------------------------------
@@ -765,11 +838,9 @@ function M.text(handle, str, x, y, color)
     if type(str) ~= 'string' or str == '' then return false end
     -- Not `entry.imfont ~= nil`: a baked face with no glyphs is non-nil and is
     -- the SIGSEGV. See drawableOf.
-    local entry = drawableOf(handle)
-    if entry == nil then return false end
-    local font = entry.imfont
-
-    local size, flags = entry.bakeSize, handle.flags
+    local font, size = drawableOf(handle)
+    if font == nil then return false end
+    local flags = handle.flags
     local base = (color or -1) % 4294967296
 
     -- No tags is the common case, and it is one draw with no substrings.
@@ -808,14 +879,13 @@ end
 -- The width of what is drawn: colour tags are stripped before measuring.
 function M.measure(handle, str)
     if type(str) ~= 'string' or str == '' then return 0 end
-    local entry = drawableOf(handle)
-    if entry == nil then return 0 end
-    local font = entry.imfont
+    local font, size = drawableOf(handle)
+    if font == nil then return 0 end
 
     local text = str
     if text:find('{', 1, true) then text = (text:gsub('{%x%x%x%x%x%x}', '')) end
     if text == '' then return 0 end
-    return measureRaw(font, entry.bakeSize, utf8ify(text))
+    return measureRaw(font, size, utf8ify(text))
 end
 
 -- ---------------------------------------------------------------------------
@@ -929,35 +999,45 @@ function M.pending() return #pending > 0 end
     in the atlas, ours included. Each entry's pointer then dangles: the next
     measure or draw through it reads freed memory and faults cimguidx9
     (faults.log 2026-11-20 01:06:11, autobind's "Peds: 2" element). Forget
-    every pointer and queue every face again; the next before-frame bakes
-    them, and until then drawableOf answers nil (nothing drawn, width 0).
+    every pointer and queue every held face again; the next before-frame
+    bakes them, and until then drawableOf answers nil (nothing drawn, width
+    0). A face nobody holds is forgotten, which is what compaction is for.
 ]]
 function M.atlasCleared()
-    baked = 0
-    for _, entry in pairs(entries) do
-        entry.imfont, entry.usable, entry.bakeSize = nil, nil, nil
+    baked, atlasFaces = 0, 0
+    pending = {}
+    for key, entry in pairs(entries) do
+        entry.imfont, entry.usable, entry.bakeSize, entry.stand = nil, nil, nil, nil
         entry.height, entry.retries = 0, nil
-        pending[#pending + 1] = entry
+        if entry.refs > 0 then
+            pending[#pending + 1] = entry
+        else
+            entries[key] = nil
+        end
     end
     draw.invalidate()
 end
 
---- {entries =, baked =, handles =, pending =, specs =, refs =} for
---- diagnostics: specs are the distinct fonts held, refs their holders.
+--- {entries =, baked =, handles =, pending =, specs =, refs =, live =,
+--- atlasFaces =, compactions =} for diagnostics: specs are the distinct fonts
+--- held, refs their holders, live the faces held.
 function M.stats()
-    local nEntries, nHandles, nRefs = 0, 0, 0
-    for _ in pairs(entries) do nEntries = nEntries + 1 end
+    local nEntries, nHandles, nRefs, nLive = 0, 0, 0, 0
+    for _, e in pairs(entries) do
+        nEntries = nEntries + 1
+        if e.refs > 0 then nLive = nLive + 1 end
+    end
     for _, h in pairs(handles) do nHandles = nHandles + 1; nRefs = nRefs + h.refs end
     return {entries = nEntries, baked = baked, handles = nHandles, pending = #pending,
-            specs = nHandles, refs = nRefs}
+            specs = nHandles, refs = nRefs, live = nLive, atlasFaces = atlasFaces, compactions = compactions}
 end
 
 --- An array of lines, appended to akacross.draw's report.
 function M.report()
     local st = M.stats()
     local lines = {
-        ('imgui atlas: %d baked, %d faces, %d handles, %d pending%s')
-            :format(st.baked, st.entries, st.handles, st.pending,
+        ('imgui atlas: %d baked, %d faces (%d in the atlas, %d rebuilds), %d handles, %d pending%s')
+            :format(st.baked, st.entries, st.atlasFaces, st.compactions, st.handles, st.pending,
                     st.baked >= MAX_FONTS and ('   AT THE %d CAP'):format(MAX_FONTS) or ''),
         ('subscription: %s   drawing: %s')
             :format(sub and 'yes' or 'NO', drawPass and 'yes' or 'no'),

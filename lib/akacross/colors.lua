@@ -1,5 +1,5 @@
 local Colors = {}
-Colors._VERSION = '0.1.6'
+Colors._VERSION = '0.1.7'
 Colors.__index = Colors
 
 local function round(value)
@@ -76,8 +76,14 @@ local clr = {
     LIGHTGREY = 0xB4B4B4, -- #B4B4B4
     LIGHTGREY2 = 0xBBBBBB, -- #BBBBBB
     LSPD = 0x2B60DE, -- #2B60DE
+    LSFMD = 0xFF8DA1, -- #FF8DA1
     NOOSE = 0x990000, -- #990000
-    DONOR = 0x7EC8FF, -- #7EC8FF
+    PATRON = 0x7EC8FF, -- #7EC8FF
+    VIP = 0xC93CCE, -- #C93CCE
+    ZOMBIE = 0x0BC436, -- #0BC436
+    REDPB = 0xE5484D, -- #E5484D
+    BLUEPB = 0x49ADE3, -- #49ADE3
+    FFAPB = 0xF2D16B, -- #F2D16B
 }
 
 for name, color in pairs(clr) do

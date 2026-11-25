@@ -1,6 +1,17 @@
 {
     "entries": [
         {
+            "version": "1.2.6",
+            "api": 2,
+            "supports": [
+                2
+            ],
+            "changes": [
+                "Changing a font size no longer eats memory. Every size a slider or a layout resize passed through was baked into the font atlas for good, and on 23 November a badge size drag filled two atlases of 8192 x 8192 and 8192 x 4096 (384 MB) until the game crashed. A new size now waits a third of a second before it is baked, and text is drawn meanwhile at the new size with the nearest one already baked; sizes nothing uses any more are cleared out once eight pile up.",
+                "More Unity Roleplay badges: LSFMD, Patron (was Donor), VIP, Red Team, Blue Team, Paintball, Zombie, IC Jail and OOC Jail."
+            ]
+        },
+        {
             "version": "1.2.5",
             "api": 2,
             "supports": [
