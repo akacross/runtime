@@ -1,7 +1,19 @@
 {
     "entries": [
         {
+            "version": "1.4.1",
+            "date": "11/29/26",
+            "api": 2,
+            "supports": [
+                2
+            ],
+            "changes": [
+                "The Shared runtime's Changes list shows the date of every version, and the Updates panel says when the runtime was published, as it does for each mod."
+            ]
+        },
+        {
             "version": "1.4.0",
+            "date": "11/29/26",
             "api": 2,
             "supports": [
                 2
@@ -14,6 +26,7 @@
         },
         {
             "version": "1.3.1",
+            "date": "11/29/26",
             "api": 2,
             "supports": [
                 2
@@ -25,6 +38,7 @@
         },
         {
             "version": "1.3.0",
+            "date": "11/29/26",
             "api": 2,
             "supports": [
                 2
@@ -39,6 +53,7 @@
         },
         {
             "version": "1.2.6",
+            "date": "11/25/26",
             "api": 2,
             "supports": [
                 2
@@ -50,6 +65,7 @@
         },
         {
             "version": "1.2.5",
+            "date": "11/23/26",
             "api": 2,
             "supports": [
                 2
@@ -60,6 +76,7 @@
         },
         {
             "version": "1.2.4",
+            "date": "11/21/26",
             "api": 2,
             "supports": [
                 2
@@ -72,6 +89,7 @@
         },
         {
             "version": "1.2.3",
+            "date": "11/20/26",
             "api": 2,
             "supports": [
                 2
@@ -82,6 +100,7 @@
         },
         {
             "version": "1.2.2",
+            "date": "11/20/26",
             "api": 2,
             "supports": [
                 2
@@ -92,6 +111,7 @@
         },
         {
             "version": "1.2.1",
+            "date": "11/19/26",
             "api": 2,
             "supports": [
                 2
@@ -102,6 +122,7 @@
         },
         {
             "version": "1.2.0",
+            "date": "11/19/26",
             "api": 2,
             "supports": [
                 2
@@ -112,6 +133,7 @@
         },
         {
             "version": "1.1.0",
+            "date": "11/18/26",
             "api": 1,
             "supports": [
                 1
@@ -124,6 +146,7 @@
         },
         {
             "version": "1.0.3",
+            "date": "11/18/26",
             "changes": [
                 "Mods with nothing on screen sleep instead of redrawing every frame, and the shared overlay asks the host less per frame, so idle mods cost less.",
                 "While editing the layout, only the mod under the pointer redraws at full rate.",
@@ -135,6 +158,7 @@
         },
         {
             "version": "1.0.2",
+            "date": "11/06/26",
             "changes": [
                 "Fonts and images that mods draw through the shared overlay (hud's weapon icons, hitinformer's damage numbers and hitmarkers) stay loaded while they are off screen, so the next time they show the game does not stall loading them again.",
                 "On Unity RP, the launcher's own ESC menu counts as the pause menu: akacross mods hide their windows and on-screen text while it is open and leave Escape to it, as they do for GTA's pause menu.",
@@ -144,6 +168,7 @@
         },
         {
             "version": "1.0.1",
+            "date": "11/01/26",
             "changes": [
                 "A shared file is no longer shown as \"modified here\" when it matches the copy another installed mod's release lists for the same version (seen on lib/akacross/mimgui/README.md next to a mod not updated since October 16).",
                 "Editing every mod's layout (Edit all mods, or /layout) shows one notice, the banner at the top of the screen, instead of a mod's Done bar under it. The Done bar is for editing one mod's layout alone.",
@@ -152,6 +177,7 @@
         },
         {
             "version": "1.0.0",
+            "date": "10/26/26",
             "changes": [
                 "The akacross libraries every akacross mod shares are released on their own: a fix to them is one update for every mod at once, offered in each mod's Interface tab > Updates as Shared runtime.",
                 "Installing a runtime update reloads every akacross mod, so none keeps running the old copy."
