@@ -1,20 +1,21 @@
 --[[
     akacross.mimgui.compat72 - make code written for mimgui 1.7.1 / ImGui 1.72
-    run on the 1.92.8 build. Kept out of the bundle (generated imgui.lua and
+    run on the 1.92.8 and 1.93.1 builds. Kept out of the bundle (generated imgui.lua and
     cdefs.lua are replaced wholesale on an upgrade).
 
     Mostly names: cimgui's overload suffixes changed (`PushIDStr` ->
     `PushID_Str`) and `_nonUDT2` variants are gone (structs now return by
-    value). Draw-list strokes get the 1.72 argument order back explicitly
-    (nil corner flags, any width): the bundle's heuristics cannot tell a
-    corner mask from a thickness. PushFont, Combo, BeginChild and enum remaps
-    stay in the bundle.
+    value). Draw-list strokes take both argument orders through compat193.
+    PushFont, Combo, BeginChild and enum remaps stay in the bundle.
 
-    Applied by akacross.mimgui.loader for 1.92.8 only; an alias the bundle
-    already defines is skipped.
+    New code targets the 1.93.1 API (compat193 runs it on the older builds);
+    this file only keeps unported 1.72-era code running.
+
+    Applied by akacross.mimgui.loader for every build but 1.72; an alias the
+    bundle already defines is skipped.
 ]]
 
-local M = { _VERSION = '0.3.1' }
+local M = { _VERSION = '0.5.0' }
 local OVERLOADS = {
     BeginChildID                         = 'BeginChild_ID',
     CollapsingHeaderBoolPtr              = 'CollapsingHeader_BoolPtr',
@@ -86,37 +87,25 @@ local NON_UDT = {
     GetWindowSize_nonUDT2                      = 'GetWindowSize',
 }
 
-
--- Methods live on the FFI metatype. The 1.72 stroke contract, calling the new
--- C ABI directly (lib.ImDrawList_* for the new one); nothing per frame beyond
--- argument conversion.
-local function strokeMethods(imgui)
-    if imgui.lib == nil or imgui.ImDrawList == nil then return end
-    local ok, methods = pcall(function() return imgui.ImDrawList.__index end)
-    if not ok or type(methods) ~= 'table' or methods._akacrossStroke72 then return end
-    local hasRect, rect = pcall(function() return imgui.lib.ImDrawList_AddRect end)
-    local hasLine, line = pcall(function() return imgui.lib.ImDrawList_AddPolyline end)
-    local hasStroke, stroke = pcall(function() return imgui.lib.ImDrawList_PathStroke end)
-    if not (hasRect and rect and hasLine and line and hasStroke and stroke) then return end
-    local closedFlag = imgui.DrawFlags.Closed
-    local noCorners = imgui.DrawCornerFlags.None
-    local function corners(flags)
-        if flags == nil then return 0 end -- new ABI default: all corners
-        if flags == 0 then return noCorners end -- old explicit zero: none
-        if flags < 16 then return flags * 16 end -- old numeric corner masks
-        return flags -- version-remapped DrawCornerFlags.* values
-    end
-    function methods:AddRect(a, b, col, rounding, roundingCorners, thickness)
-        return rect(self, a, b, col, rounding or 0, thickness or 1, corners(roundingCorners))
-    end
-    function methods:AddPolyline(points, count, col, closed, thickness)
-        return line(self, points, count, col, thickness, closed and closed ~= 0 and closedFlag or 0)
-    end
-    function methods:PathStroke(col, closed, thickness)
-        return stroke(self, col, thickness or 1, closed and closed ~= 0 and closedFlag or 0)
-    end
-    methods._akacrossStroke72 = true
-end
+-- Gone in 1.93: bridged only on a bundle without the name.
+local LATER = {
+    ImGuiTextRange                             = 'ImGuiTextFilterItem',
+    ImVector_ImGuiTextRange                    = 'ImVector_ImGuiTextFilterItem',
+}
+local LATER_FUNCTIONS = {
+    -- io.ConfigColorEditFlags replaces it; each option group left empty
+    -- takes its default, as upstream does.
+    SetColorEditOptions = function(mimgui)
+        return function(flags)
+            local lib, defaults = mimgui.lib, mimgui.lib.ImGuiColorEditFlags_DefaultOptions_
+            for _, mask in ipairs({lib.ImGuiColorEditFlags_DisplayMask_, lib.ImGuiColorEditFlags_DataTypeMask_,
+                    lib.ImGuiColorEditFlags_PickerMask_, lib.ImGuiColorEditFlags_InputMask_}) do
+                if bit.band(flags, mask) == 0 then flags = bit.bor(flags, bit.band(defaults, mask)) end
+            end
+            mimgui.GetIO().ConfigColorEditFlags = flags
+        end
+    end,
+}
 
 -- The bundle probes tex[0] in a pcall even for plain handles (two throws per
 -- Image per frame). Known reference shapes are recognised by type; raw ids use
@@ -204,11 +193,17 @@ function M.apply(mimgui)
     end
     for from, to in pairs(OVERLOADS) do alias(from, to) end
     for from, to in pairs(NON_UDT) do alias(from, to) end
+    for from, to in pairs(LATER) do alias(from, to) end
+    for name, make in pairs(LATER_FUNCTIONS) do
+        if mimgui[name] == nil then
+            mimgui[name] = make(mimgui)
+            added = added + 1
+        end
+    end
 
     -- Reported, not thrown: a missing name nothing calls must not take the UI
     -- down at load.
     M.missing = missing
-    strokeMethods(mimgui)
     textureMethods(mimgui)
     return mimgui, added
 end
@@ -218,7 +213,17 @@ function M.names()
     local out = {}
     for from in pairs(OVERLOADS) do out[#out + 1] = from end
     for from in pairs(NON_UDT) do out[#out + 1] = from end
+    for from in pairs(LATER) do out[#out + 1] = from end
+    for name in pairs(LATER_FUNCTIONS) do out[#out + 1] = name end
     table.sort(out)
+    return out
+end
+
+--- The names only some newer bundles lack, for the tests.
+function M.later()
+    local out = {}
+    for from in pairs(LATER) do out[from] = true end
+    for name in pairs(LATER_FUNCTIONS) do out[name] = true end
     return out
 end
 

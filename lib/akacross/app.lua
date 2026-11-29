@@ -66,7 +66,7 @@
 -- cursor.wanted() (the pointer is shown through this frame). Always until
 -- mimgui has initialized once. mimgui feeds input only to an active frame,
 -- so nothing queues while idle.
-local M = { _VERSION = '0.3.11' }
+local M = { _VERSION = '0.4.0' }
 
 M.MENU_FONT_PX = 14.0
 -- The longest mimgui SLEEP with a frame held: how late a held overlay can
@@ -152,10 +152,23 @@ function M.new(o)
             if type(f.px) == 'function' then return f.px() end
             return o.scale.font(f.px)
         end
+        -- Dynamic fonts (1.92+): a scale change sets each face's size in
+        -- place; PushFont(face) draws at LegacySize. A custom build re-bakes.
+        local resize = not spec.build and function()
+            for i, f in ipairs(app.faceOrder) do
+                f.size[0] = sizeOf(f)
+                if f.ptr ~= nil then
+                    f.ptr.LegacySize = f.size[0]
+                    -- text outside any PushFont uses the default (first) face's size
+                    if i == 1 then imgui.GetStyle().FontSizeBase = f.size[0] end
+                end
+            end
+        end or nil
         app.atlas = o.fontAtlas.new{
             imgui = imgui,
             scale = o.scale,
             label = o.label or o.name,
+            resize = resize,
             build = function(fonts)
                 if spec.build then return spec.build(fonts, app) end
                 local icons = o.icons
@@ -277,6 +290,12 @@ function App:requestScale() self.scaleDirty = true end
 function App:font(name)
     local f = self.fonts[name]
     return f and f.ptr or nil
+end
+
+--- The pixel size a face draws at now, for PushFont(font, size).
+function App:fontSize(name)
+    local f = self.fonts[name]
+    return f and f.size[0] > 0 and f.size[0] or nil
 end
 
 function App:wire()

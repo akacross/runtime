@@ -15,7 +15,7 @@
     "A baked face that cannot draw"). Metrics differ slightly from GDI's.
 ]]
 
-local M = { _VERSION = '0.6.0' }
+local M = { _VERSION = '0.7.0' }
 -- Logs through akacross.log when it loads, else print.
 local L do
     local ok, logM = pcall(require, 'akacross.log')
@@ -130,7 +130,7 @@ function M.boxBorder(x, y, w, h, color, bsize, bcolor, rounding)
         if ringRadius < 0 then ringRadius = 0 end
         list:AddRect(at(pA, x + half, y + half),
                      at(pB, x + w - half, y + h - half),
-                     toImU32(bcolor), ringRadius, nil, bsize)
+                     toImU32(bcolor), ringRadius, bsize)
     end
 end
 
@@ -246,6 +246,10 @@ local DRAW_FLAGS = BORDER + SHADOW + UNDERLINE + STRIKEOUT
 -- A backstop between compactions. Past it, an ask gets the closest face
 -- already baked.
 local MAX_FONTS = 64
+-- 1.92+ draws any size from one face: one ImFont per file, sized per draw.
+-- No settle, no compaction, no texture rebuild; 1.72 bakes per size.
+local DYNAMIC = (pcall(ffi.typeof, 'ImFontBaked'))
+local fileFaces = {}  -- file -> ImFont*, DYNAMIC only
 -- A new size of a face that is already baked waits this long before it bakes,
 -- so a slider or a wheel resize does not bake every size it passes.
 local SETTLE_S = 0.35
@@ -633,6 +637,7 @@ end
     this state can do it: a second one's Clear() would free the first's faces.
 ]]
 local function compactIfDead()
+    if DYNAMIC then return false end   -- one face per file: nothing left behind
     local live = 0
     for _, e in pairs(entries) do
         if e.imfont ~= nil and e.refs > 0 then live = live + 1 end
@@ -675,7 +680,7 @@ local function buildAtlas()
     local now = os.clock()
     for i = 1, #pending do
         local entry = pending[i]
-        if entry.refs > 0 and entries[entry.key] == entry and entry.imfont == nil
+        if not DYNAMIC and entry.refs > 0 and entries[entry.key] == entry and entry.imfont == nil
            and now - (entry.askedAt or 0) < SETTLE_S and standIn(entry) then
             waiting[#waiting + 1] = entry
         elseif entry.refs > 0 and entries[entry.key] == entry and fileExists(entry.file) then
@@ -685,10 +690,16 @@ local function buildAtlas()
             local want = desiredBakeSize(entry)
             -- Baked without a native answer: retried below.
             entry.uncalibrated = nativeOf(entry.family, entry.configSize, entry.flags).height <= 0
-            if entry.imfont == nil or entry.bakeSize ~= want then
+            local shared = DYNAMIC and fileFaces[entry.file]
+            if shared and (entry.imfont == nil or entry.bakeSize ~= want) then
+                entry.imfont, entry.bakeSize, entry.height, entry.stand = shared, want, 0, nil
+                entry.usable = nil   -- checked with the new size below
+                justBaked[#justBaked + 1] = entry
+            elseif entry.imfont == nil or entry.bakeSize ~= want then
                 local ok, font = pcall(atlas.AddFontFromFileTTF, atlas,
                     entry.file, want, cfg, glyphRanges[0].Data)
                 if ok and font ~= nil then
+                    if DYNAMIC then fileFaces[entry.file] = font end
                     entry.imfont = font
                     entry.bakeSize = want
                     entry.height = 0          -- re-measured below, at the new size
@@ -746,9 +757,11 @@ local function buildAtlas()
         end
     end
 
-    if added > 0 or learned then
-        imgui.InvalidateFontsTexture()
-        imgui.CreateFontsTexture()
+    if added > 0 or learned or (DYNAMIC and #justBaked > 0) then
+        if not DYNAMIC then
+            imgui.InvalidateFontsTexture()
+            imgui.CreateFontsTexture()
+        end
         -- Only now are the glyph tables filled: drop empty faces before the
         -- height loop or a draw pass can use them.
         rejectGlyphless()
@@ -757,6 +770,10 @@ local function buildAtlas()
             if entry.imfont ~= nil and entry.height == 0 then
                 -- Ascent - Descent: CalcTextSizeA's y is just the size asked for.
                 local ok, h = pcall(function()
+                    if DYNAMIC then
+                        local b = entry.imfont:GetFontBaked(entry.bakeSize, -1)
+                        return b.Ascent - b.Descent
+                    end
                     return entry.imfont.Ascent - entry.imfont.Descent
                 end)
                 entry.height = (ok and h and h > 0) and h or entry.bakeSize
@@ -1005,6 +1022,7 @@ function M.pending() return #pending > 0 end
 ]]
 function M.atlasCleared()
     baked, atlasFaces = 0, 0
+    fileFaces = {}
     pending = {}
     for key, entry in pairs(entries) do
         entry.imfont, entry.usable, entry.bakeSize, entry.stand = nil, nil, nil, nil

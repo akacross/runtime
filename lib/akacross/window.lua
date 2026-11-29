@@ -43,7 +43,7 @@
 ]]
 
 local window = {}
-window._VERSION = '0.11.2'
+window._VERSION = '0.12.0'
 window.IDLE_HZ = 15   -- an open menu's redraw rate while nobody touches it (spec.idle overrides)
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
@@ -225,19 +225,20 @@ function Pusher:color(col, value)
 end
 
 function Pusher:varFloat(var, value)
-    imgui.PushStyleVarFloat(var, value)
+    imgui.PushStyleVar(var, value)
     self.vars = self.vars + 1
     return self
 end
 
 function Pusher:varVec2(var, value)
-    imgui.PushStyleVarVec2(var, value)
+    imgui.PushStyleVar(var, value)
     self.vars = self.vars + 1
     return self
 end
 
-function Pusher:font(ptr)
-    imgui.PushFont(ptr)
+-- size: pixels (1.93 PushFont); nil draws at the face's own size.
+function Pusher:font(ptr, size)
+    imgui.PushFont(ptr, size)
     self.fonts = self.fonts + 1
     return self
 end

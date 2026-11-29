@@ -14,7 +14,7 @@
     AHEAD of its channel gets Downgrade behind "Allow downgrade". Text only:
     it reads the same whichever icon font a mod merges.
 ]]
-local M = { _VERSION = '0.2.0' }
+local M = { _VERSION = '0.2.1' }
 
 local imgui = require('akacross.mimgui')
 local style = require('akacross.style')
@@ -35,7 +35,7 @@ local function tip(text) if text then imguiF.CustomTooltip(text) end end
 
 --- A button that can be disabled (drawn dim, never clicked); the tooltip says why.
 local function button(label, enabled, tooltip, size)
-    if not enabled then imgui.PushStyleVarFloat(imgui.StyleVar.Alpha, 0.45) end
+    if not enabled then imgui.PushStyleVar(imgui.StyleVar.Alpha, 0.45) end
     local clicked = imgui.Button(label, size)
     if not enabled then imgui.PopStyleVar() end
     tip(tooltip)
@@ -286,7 +286,7 @@ local function drawChangelog(r)
     tip(commits .. '\nThe commits behind these releases, in a browser.')
     style.section('History')
     local avail = imgui.GetContentRegionAvail().y - imgui.GetFrameHeightWithSpacing() - imgui.GetStyle().ItemSpacing.y
-    if imgui.BeginChild('##updChangelog', ImVec2(0, math.max(scaleM.f(60), avail)), true) then
+    if imgui.BeginChild('##updChangelog', ImVec2(0, math.max(scaleM.f(60), avail)), imgui.ChildFlags.Borders) then
         if st.status == 'loading' then
             imgui.TextDisabled('%s', 'Fetching...')
         elseif not st.entries then
@@ -395,13 +395,13 @@ local function drawWindow(r)
     local back = status == 'ahead'
     local footer = imgui.GetFrameHeightWithSpacing() * (back and 2 or 1) + imgui.GetStyle().ItemSpacing.y
     local avail = imgui.GetContentRegionAvail().y - footer
-    if imgui.BeginChild('##updFiles', ImVec2(0, math.max(scaleM.f(60), avail)), true) then
+    if imgui.BeginChild('##updFiles', ImVec2(0, math.max(scaleM.f(60), avail)), imgui.ChildFlags.Borders) then
         if u.note then
             imgui.PushTextWrapPos(0); imgui.TextDisabled('%s', u.note); imgui.PopTextWrapPos()
         end
         local versionX = imgui.GetContentRegionAvail().x * 0.58
         for i, x in ipairs(u.rows or {}) do
-            imgui.PushIDInt(i)
+            imgui.PushID(i)
             imgui.BeginGroup()
             local paint = x.dim and imgui.TextDisabled or imgui.Text
             if x.color then imgui.PushStyleColor(imgui.Col.Text, x.color) end

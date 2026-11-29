@@ -15,7 +15,8 @@ every akacross mod, so none keeps running the old copy.
 ```
 moonloader/
   lib/akacross/            the runtime
-  lib/akacross/mimgui/     mimgui 1.72 and 1.92.8 builds behind one loader
+  lib/akacross/mimgui/     mimgui 1.72, 1.92.8 and 1.93.1 builds behind one loader
+  lib/akacross/net.dll     HTTPS client (static libcurl) behind akacross.net
   lib/akacross/manifest.lua   release manifest (hashes for the updater)
 ```
 
@@ -23,7 +24,7 @@ Each mod's manifest pins its `lib/akacross` files to the runtime tag it was
 built against (`v<version>`), so a mod never receives runtime files it was not
 tested with.
 
-Needs MoonLoader 026, SAMPFUNCS and CLEO.
+Needs MoonLoader 026, and SAMPFUNCS and CLEO or moonsamp.
 
 ## Versions
 

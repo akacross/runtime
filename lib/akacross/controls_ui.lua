@@ -28,7 +28,7 @@
     shared across action types without calling a legal overlap an error.
 ]]
 
-local M = { _VERSION = '0.3.2' }
+local M = { _VERSION = '0.3.3' }
 
 local ffi         = require('ffi')
 local imgui       = require('akacross.mimgui')
@@ -475,7 +475,7 @@ local function drawRow(action)
         else
             local armed = capturing and capturing.action == action
                           and capturing.type == col.type
-            imgui.PushIDInt(action * #COLUMNS + i)
+            imgui.PushID(action * #COLUMNS + i)
             local buttonCaption = armed
                 and (col.mouse and 'press a button...' or 'press a key...')
                 or caption
@@ -589,7 +589,7 @@ function M.render(opts)
                 rowScratch[n] = action
             end
         end
-        if imgui.BeginChild('##akaControlsRows', rowsSize, false) then
+        if imgui.BeginChild('##akaControlsRows', rowsSize) then
             if n == 0 then
                 style.card(EMPTY_CARD)
             else
@@ -602,7 +602,7 @@ function M.render(opts)
 
     style.section('Bindings')
     drawColumnHeaders()
-    if imgui.BeginChild('##akaControlsRows', rowsSize, false) then
+    if imgui.BeginChild('##akaControlsRows', rowsSize) then
         for _, group in ipairs(GROUPS) do
             if groupWanted(opts.groups, group.title) then
                 local n = 0

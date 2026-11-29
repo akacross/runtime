@@ -2371,7 +2371,7 @@ struct ImGuiBoxSelectState
     bool IsStartedFromVoid;
     bool IsStartedSetNavIdOnce;
     bool RequestClear;
-    ImGuiKeyChord KeyMods : 16;
+    ImGuiKeyChord KeyMods;
     ImVec2 StartPosRel;
     ImVec2 EndPosRel;
     ImVec2 ScrollAccum;

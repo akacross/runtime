@@ -256,9 +256,9 @@ local function clamp01(x)
     return x < 0 and 0 or (x > 1 and 1 or x)
 end
 
-local function fillRect(dl, x1, y1, x2, y2, col, rounding, corners)
+local function fillRect(dl, x1, y1, x2, y2, col, rounding)
     v1.x, v1.y, v2.x, v2.y = x1, y1, x2, y2
-    dl:AddRectFilled(v1, v2, col, rounding, corners)
+    dl:AddRectFilled(v1, v2, col, rounding)
 end
 
 local function drawText(dl, font, size, x, y, col, s, wrap)
@@ -315,10 +315,10 @@ local function drawToast(dl, font, fs, t, x, y, alpha, remaining, u)
 
     -- shadow, card, a hairline of the accent round the edge
     fillRect(dl, x - 1, y + u, x + w + 1, y + h + 3 * u,
-        withAlpha(THEME.shadow, THEME.shadowAlpha * alpha), r + 1, 15)
-    fillRect(dl, x, y, x + w, y + h, withAlpha(THEME.card, THEME.cardAlpha * alpha), r, 15)
+        withAlpha(THEME.shadow, THEME.shadowAlpha * alpha), r + 1)
+    fillRect(dl, x, y, x + w, y + h, withAlpha(THEME.card, THEME.cardAlpha * alpha), r)
     v1.x, v1.y, v2.x, v2.y = x + 0.5, y + 0.5, x + w - 0.5, y + h - 0.5
-    dl:AddRect(v1, v2, withAlpha(style.accent, 0.30 * alpha), r, 15, 1)
+    dl:AddRect(v1, v2, withAlpha(style.accent, 0.30 * alpha), r, 1)
 
     drawIcon(dl, style, x + t.pad, y + t.iconY, t.iconSize, withAlpha(style.accent, alpha))
 
@@ -337,9 +337,9 @@ local function drawToast(dl, font, fs, t, x, y, alpha, remaining, u)
     local px1, px2 = x + r, x + w - r
     local py = y + h - 5 * u
     local ph = max(1, floor(2 * u + 0.5))
-    fillRect(dl, px1, py, px2, py + ph, withAlpha(THEME.track, THEME.trackAlpha * alpha), 0, 0)
+    fillRect(dl, px1, py, px2, py + ph, withAlpha(THEME.track, THEME.trackAlpha * alpha), 0)
     if remaining > 0 then
-        fillRect(dl, px1, py, px1 + (px2 - px1) * remaining, py + ph, withAlpha(style.accent, 0.9 * alpha), 0, 0)
+        fillRect(dl, px1, py, px1 + (px2 - px1) * remaining, py + ph, withAlpha(style.accent, 0.9 * alpha), 0)
     end
 end
 
@@ -510,17 +510,17 @@ local function RenderModalNotifications()
     local contentW = floor(options.modalWidth * u + 0.5) - pad * 2
 
     -- dim the game behind every window; the mod's own menus stay readable
-    fillRect(imgui.GetBackgroundDrawList(), 0, 0, sw, sh, withAlpha(THEME.dim, THEME.dimAlpha * alpha), 0, 0)
+    fillRect(imgui.GetBackgroundDrawList(), 0, 0, sw, sh, withAlpha(THEME.dim, THEME.dimAlpha * alpha), 0)
 
     v1.x, v1.y, v2.x, v2.y = sw * 0.5, sh * 0.5, 0.5, 0.5
     imgui.SetNextWindowPos(v1, imgui.Cond.Always, v2)
     if m.focus then imgui.SetNextWindowFocus(); m.focus = nil end
 
-    imgui.PushStyleVarFloat(imgui.StyleVar.Alpha, alpha)
-    imgui.PushStyleVarFloat(imgui.StyleVar.WindowRounding, 8 * u)
-    imgui.PushStyleVarFloat(imgui.StyleVar.FrameRounding, 6 * u)
+    imgui.PushStyleVar(imgui.StyleVar.Alpha, alpha)
+    imgui.PushStyleVar(imgui.StyleVar.WindowRounding, 8 * u)
+    imgui.PushStyleVar(imgui.StyleVar.FrameRounding, 6 * u)
     v1.x, v1.y = pad, 16 * u
-    imgui.PushStyleVarVec2(imgui.StyleVar.WindowPadding, v1)
+    imgui.PushStyleVar(imgui.StyleVar.WindowPadding, v1)
     imgui.PushStyleColor(imgui.Col.WindowBg, c.bg)
     imgui.PushStyleColor(imgui.Col.Border, c.border)
 
@@ -564,8 +564,8 @@ local function RenderModalNotifications()
             local q = imgui.GetCursorScreenPos()
             local left = 1 - (now - m.startedAt) / m.duration
             local ph = max(1, floor(2 * u + 0.5))
-            fillRect(wdl, q.x, q.y, q.x + contentW, q.y + ph, withAlpha(THEME.track, 0.10 * alpha), 0, 0)
-            fillRect(wdl, q.x, q.y, q.x + contentW * left, q.y + ph, withAlpha(style.accent, 0.9 * alpha), 0, 0)
+            fillRect(wdl, q.x, q.y, q.x + contentW, q.y + ph, withAlpha(THEME.track, 0.10 * alpha), 0)
+            fillRect(wdl, q.x, q.y, q.x + contentW * left, q.y + ph, withAlpha(style.accent, 0.9 * alpha), 0)
             v1.x, v1.y = 0, 8 * u
             imgui.Dummy(v1)
         end
@@ -626,7 +626,7 @@ local function ModalNotification(title, text, button, style, duration)
     return AddModalNotification(title, text, button, style, duration)
 end
 
-M._VERSION = "2.1.2"
+M._VERSION = "2.1.3"
 M.Initialize = Initialize
 M.Notification = Notification
 M.ModalNotification = ModalNotification

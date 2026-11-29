@@ -1,5 +1,5 @@
 local imgui_funcs = {}
-imgui_funcs._VERSION = '0.2.7'
+imgui_funcs._VERSION = '0.2.8'
 imgui_funcs.__index = imgui_funcs
 
 local imgui = require("akacross.mimgui")
@@ -237,7 +237,7 @@ end
 local tooltipPadding = imgui.ImVec2(8, 8)   -- CHANGED - was a bare global
 function imgui_funcs.CustomTooltip(tooltip)
     if imgui.IsItemHovered() and tooltip then
-        imgui.PushStyleVarVec2(imgui.StyleVar.WindowPadding, tooltipPadding)
+        imgui.PushStyleVar(imgui.StyleVar.WindowPadding, tooltipPadding)
         imgui.BeginTooltip()
         imgui_funcs.TextColoredRGB(tooltip)
         imgui.EndTooltip()

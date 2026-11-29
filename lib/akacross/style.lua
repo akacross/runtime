@@ -4,7 +4,7 @@
     with the UI factor); fractions (alignment, alpha) stay as they are.
 ]]
 
-local M = { _VERSION = '0.10.3' }
+local M = { _VERSION = '0.10.4' }
 
 local imgui = require('akacross.mimgui')
 local scaleM = require('akacross.scale')
@@ -235,7 +235,7 @@ local clickSize = ImVec2(0, 0)
 local function fillRect(dl, x1, y1, x2, y2, col, rounding)
     pA.x, pA.y = x1, y1
     pB.x, pB.y = x2, y2
-    dl:AddRectFilled(pA, pB, col, rounding or 0, 15)
+    dl:AddRectFilled(pA, pB, col, rounding or 0)
 end
 
 -- The fill is fixed; the edge and title follow the accent.
@@ -338,7 +338,7 @@ function M.titleBar(opts)
     tbB.x, tbB.y = wpos.x + wsz.x, wpos.y + h
     imgui.PushClipRect(tbA, tbB, false)
     dl:AddRectFilled(tbA, tbB, packABGR(fill),
-        imgui.GetStyle().WindowRounding, imgui.DrawCornerFlags.Top)
+        imgui.GetStyle().WindowRounding, imgui.DrawFlags.RoundTop)
 
     -- Title text, vertically centred, placed here rather than through
     -- TextColoredRGB's align: that aligns within the padded content region
@@ -449,10 +449,10 @@ function M.tabs(list, activeIndex)
 
     local selected = requested
     local force = state.active ~= requested
-    imgui.PushIDInt(state.id)
+    imgui.PushID(state.id)
     if imgui.BeginTabBar('##akaTabs') then
         for i = 1, #list do
-            imgui.PushIDInt(i)
+            imgui.PushID(i)
             local flags = force and i == requested
                 and TAB_SET_SELECTED or 0
             if imgui.BeginTabItem(tabLabel(list[i]), nil, flags) then
@@ -498,7 +498,7 @@ function M.tabBodies(id, childPrefix, list, bodySize)
     for _, tab in ipairs(list) do
         if imgui.BeginTabItem(tab.label or tab.title or '?', nil, tab.flags or 0) then
             local size = type(bodySize) == 'function' and bodySize(tab) or bodySize
-            if imgui.BeginChild(childPrefix .. tostring(tab.id or tab.label), size, false) then
+            if imgui.BeginChild(childPrefix .. tostring(tab.id or tab.label), size) then
                 tab.draw()
             end
             imgui.EndChild()

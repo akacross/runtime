@@ -1,6 +1,20 @@
 {
     "entries": [
         {
+            "version": "1.3.0",
+            "api": 2,
+            "supports": [
+                2
+            ],
+            "changes": [
+                "Downloads and update checks now go through a built-in HTTPS client (net.dll, curl with Windows certificates). LuaSocket and downloadUrlToFile are only used if it gets no answer, so updates work where LuaSec rejected the server's certificate.",
+                "The interface code now uses the Dear ImGui 1.93.1 API and runs on the 1.72 and 1.92.8 builds through a compatibility layer, so nothing changes for you whichever build you picked.",
+                "A third mimgui build, Dear ImGui 1.93.1, can be picked in lib/akacross/mimgui/settings.lua. The default stays 1.72.",
+                "On the 1.92.8 build, changing the UI scale resizes the fonts in place instead of building new sizes into the font atlas.",
+                "Fixed the 1.92.8 bindings' layout of the ImGui context: every field after the box-select state (the error callback, debug log flags) was read 4 bytes off."
+            ]
+        },
+        {
             "version": "1.2.6",
             "api": 2,
             "supports": [

@@ -1,5 +1,7 @@
 -- Shared failure handling for rebuilding an mimgui font atlas on the render thread.
-local M = { _VERSION = '0.2.4' }
+-- On builds with dynamic fonts (1.92+) the atlas is built once and a scale
+-- change resizes the faces in place (opts.resize); 1.72 re-bakes them.
+local M = { _VERSION = '0.3.0' }
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -7,6 +9,12 @@ local DEFAULT_LOG do
 end
 local Atlas = {}
 Atlas.__index = Atlas
+
+--- dynamicFonts() -> true when this state's ImGui draws any size from one
+--- face (1.92+: ImFontBaked exists).
+function M.dynamicFonts()
+    return (pcall(require('ffi').typeof, 'ImFontBaked'))
+end
 -- Every atlas made in this state, for compact().
 local instances = setmetatable({}, {__mode = 'k'})
 
@@ -24,6 +32,10 @@ function M.new(opts)
         label = opts.label or 'UI',
         baked = nil,
         disabled = false,
+        -- resize(): set each face's size; only with dynamic fonts.
+        resize = opts.resize,
+        dynamic = opts.resize ~= nil and M.dynamicFonts(),
+        built = false,
     }, Atlas)
     instances[atlas] = true
     return atlas
@@ -36,7 +48,7 @@ function M.compact()
     local only, n = nil, 0
     for atlas in pairs(instances) do only, n = atlas, n + 1 end
     if n ~= 1 then return false end
-    return only:rebuild() == true
+    return only:rebuild(true) == true
 end
 
 function M.firstExisting(paths, exists)
@@ -101,8 +113,19 @@ function Atlas:fallback()
     end
 end
 
-function Atlas:rebuild()
+--- rebuild(force) -> true once the faces are at the current scale. With
+--- dynamic fonts only the first build (or `force`) clears the atlas.
+function Atlas:rebuild(force)
     if self.disabled or not self.ready() then self:fallback(); return false end
+    if self.dynamic and self.built and not force then
+        local ok, err = pcall(self.resize)
+        if ok then
+            self.baked = self.scale.get()
+            self.imgui.GetIO().FontGlobalScale = 1.0
+            return true
+        end
+        self.log(('[%s] font resize failed, re-baking: %s'):format(self.label, tostring(err)))
+    end
     local ok, err = pcall(function()
         self.imgui.InvalidateFontsTexture()
         local fonts = self.imgui.GetIO().Fonts
@@ -118,6 +141,7 @@ function Atlas:rebuild()
     end)
     if ok then
         self.baked = self.scale.get()
+        self.built = true
         self.imgui.GetIO().FontGlobalScale = 1.0
         return true
     end

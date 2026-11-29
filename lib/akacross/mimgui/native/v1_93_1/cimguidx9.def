@@ -1,0 +1,16 @@
+LIBRARY cimguidx9_v1_93_1
+EXPORTS
+    igGetBackgroundDrawList=igGetBackgroundDrawList_Nil
+    igGetForegroundDrawList=igGetForegroundDrawList_Nil
+    igGetIO=igGetIO_Nil
+    ImGui_ImplWin32_Init=mimgui_Win32_Init
+    ImGui_ImplWin32_Shutdown=mimgui_Win32_Shutdown
+    ImGui_ImplWin32_NewFrame=mimgui_Win32_NewFrame
+    ImGui_ImplWin32_WndProcHandler=mimgui_Win32_WndProcHandler
+    ImGui_ImplWin32_UpdateMouseCursorFrameEnd
+    ImGui_ImplDX9_Init=mimgui_DX9_Init
+    ImGui_ImplDX9_Shutdown=mimgui_DX9_Shutdown
+    ImGui_ImplDX9_NewFrame=mimgui_DX9_NewFrame
+    ImGui_ImplDX9_RenderDrawData=mimgui_DX9_RenderDrawData
+    ImGui_ImplDX9_InvalidateDeviceObjects=mimgui_DX9_InvalidateDeviceObjects
+    ImGui_ImplDX9_CreateDeviceObjects=mimgui_DX9_CreateDeviceObjects

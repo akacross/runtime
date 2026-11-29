@@ -1,8 +1,9 @@
-local M = {_VERSION = '0.1.5'}
+local M = {_VERSION = '0.2.0'}
 local selected, instance
 local builds = {
     ['1.72'] = 'akacross.mimgui.v1_72',
     ['1.92.8'] = 'akacross.mimgui.v1_92_8',
+    ['1.93.1'] = 'akacross.mimgui.v1_93_1', -- testing only
 }
 
 -- Keep clicks out of a context another script's window covers. Installed
@@ -38,7 +39,7 @@ end
 function M.load(version)
     local explicit = version
     version = version or selected or require('akacross.mimgui.settings').version
-    assert(builds[version], 'mimgui: unsupported version ' .. tostring(version) .. ' (use 1.72 or 1.92.8)')
+    assert(builds[version], 'mimgui: unsupported version ' .. tostring(version) .. ' (use 1.72, 1.92.8 or 1.93.1)')
     assert(not selected or selected == version,
         'mimgui: reload the script to switch from ' .. tostring(selected) .. ' to ' .. version)
     if instance then return instance end
@@ -51,6 +52,8 @@ function M.load(version)
             error('mimgui: this script already loaded stock mimgui (1.72); it cannot also load ' .. explicit, 2)
         end
         selected, instance, M.stock = '1.72', stock, true
+        local ok, compat = pcall(require, 'akacross.mimgui.compat193')
+        if ok then pcall(compat.apply, instance, '1.72') end
         installGate(package.loaded['mimgui.dx9'], package.loaded['mimgui.imgui'], '1.72')
         return instance
     end
@@ -58,17 +61,23 @@ function M.load(version)
     local okLoad, loaded = pcall(require, builds[version])
     if not okLoad then error(explain(loaded, version), 0) end
     instance = loaded
-    -- The code here is 1.72 API: bridge 1.92.8's names, stroke argument order
-    -- and texture handles (compat72) before any UI module loads.
-    if version == '1.92.8' then
-        local ok, compat = pcall(require, 'akacross.mimgui.compat72')
-        if ok then
-            local _, added = compat.apply(instance)
-            M.compat = {applied = added, missing = compat.missing}
-        else
-            M.compat = {applied = 0, error = compat}
+    -- Before any UI module loads: compat193 runs 1.93.1-API code on the
+    -- older builds and resolves both stroke orders; compat72 keeps unported
+    -- 1.72-era code running on the newer builds.
+    M.compat = {applied = 0, missing = {}}
+    local function apply(ok, compat, ...)
+        local ran, _, added
+        if ok then ran, _, added = pcall(compat.apply, instance, ...) end
+        if not (ok and ran) then
+            M.compat.error = (M.compat.error and M.compat.error .. '; ' or '') .. tostring(ok and _ or compat)
+            return
         end
+        M.compat.applied = M.compat.applied + (added or 0)
+        for _, m in ipairs(compat.missing or {}) do M.compat.missing[#M.compat.missing + 1] = m end
     end
+    if version ~= '1.72' then apply(pcall(require, 'akacross.mimgui.compat72')) end
+    local ok193, compat193 = pcall(require, 'akacross.mimgui.compat193')
+    apply(ok193, compat193, version)
     installGate(package.loaded[builds[version] .. '.dx9'],
         package.loaded[builds[version] .. '.imgui'], version)
     return instance

@@ -45,12 +45,42 @@
       "LICENSE": "20e74a8bc789b7411ce084e2f5740c075c27f1d700840b931bb5838defa1b23d",
       "win32.lua": "90a3e731b1df60d2022c6935631553b2424aa28ae45b84797c62d5119df95bee",
       "imgui.lua": "dc46e7435f141058592af5bc352f4028d8b7401d9eabe1e4a8bfbabaa388a0b5",
-      "cdefs.lua": "e5c7d970c414d41c46a8e5eeda9ca410b6b507e87f3a2f8ee4659a6b092a00e7",
+      "cdefs.lua": "43991066d739e51aadb6f7160ebeec2ea9da9da31c5c464fac66e5ddafb43044",
       "cimguidx9_v1_92_8.dll": "55ea1397cd638b384ef9fcf07c82703a6b9f49ba7cfa63c5f4672661cb018c89"
     },
     "local_changes": [
       "Versioned module, DLL, and configuration paths; Lua-state conflict guard; _IMGUI_VERSION metadata.",
-      "Canonical ImColor, ImRect, ImTextureRef, ImVec2, ImVec2i, and ImVec4 struct tags (removed upstream _c suffix) for config serialization compatibility; native layouts unchanged."
+      "Canonical ImColor, ImRect, ImTextureRef, ImVec2, ImVec2i, and ImVec4 struct tags (removed upstream _c suffix) for config serialization compatibility; native layouts unchanged.",
+      "cdefs.lua: ImGuiBoxSelectState.KeyMods declared as a plain int: the MSVC DLL lays the bitfield out MS-style, and LuaJIT's packing put every later ImGuiContext field (ErrorCallback, DebugLogFlags, ...) 4 bytes early. mimgui_layout_test.sh 1.92.8 checks every size and offset."
+    ]
+  },
+  "v1_93_1": {
+    "status": "testing only; settings.lua stays on 1.72",
+    "imgui": "1.93.1",
+    "wrapper": "1.93.1.0",
+    "repository": "https://github.com/ocornut/imgui",
+    "tag": "v1.93.1",
+    "commit": "1ddd7ee13d12cf2663ca175141e38398fab39711",
+    "glue": {
+      "mimgui": "https://github.com/xrlmdev/mimgui @ 327a3f0b37183995001a9173df752908188a8f1b",
+      "LuaJIT-ImGui": "https://github.com/xrlmdev/LuaJIT-ImGui @ 72f571e3099db76bb66224ef389064619d9c0f27",
+      "cimgui": "https://github.com/xrlmdev/cimgui @ aaac275b4a4a81d200a3c72f8d26ffca06d958d1 (generator run against imgui v1.93.1)"
+    },
+    "build": "native/build_v1_93_1.sh: i686-w64-mingw32-g++, static, UCRT and system DLLs only; d3dx9 is looked up at run time. IM_ASSERT logs each failing site once to logs\\mimgui_1931_asserts.log instead of aborting (xrlmdev's MSVC Release builds compile asserts out). Byte-reproducible from the pinned sources.",
+    "files_sha256": {
+      "cdefs.lua": "dfb786be8af0cd9818166d6abd5112ba065e30393196d997a830beedab0fa4ec",
+      "cimguidx9_v1_93_1.dll": "3bdb3b6ecd76528f265d29caf12bd242840d69e8b04bdb1a010ed711ef1e79bb",
+      "dx9.lua": "0a5f20a2092d99da0c625c7bb288e7e48c7a68be39404cc4b3af1c3b2ce94a51",
+      "imgui.lua": "a2044a3b04f679f5426bc790fe0a34044bb03f249126c2fa6091fbe0e1bcc112",
+      "init.lua": "45d0c13d1bf9a4de24a88107bfac42238653246e8f4a4e2a253898b9cb49abaa",
+      "LICENSE": "20e74a8bc789b7411ce084e2f5740c075c27f1d700840b931bb5838defa1b23d",
+      "win32.lua": "90a3e731b1df60d2022c6935631553b2424aa28ae45b84797c62d5119df95bee"
+    },
+    "local_changes": [
+      "The 1.92.8 package's: versioned module, DLL and configuration paths; Lua-state guard; _IMGUI_VERSION; canonical struct tags; DeferPresent/RenderForeign/OnUpdate/OnWindowMessage/CanHold/Idle/Sleep (init.lua and dx9.lua carried over).",
+      "cdefs.lua: ImDrawFlags_RoundCorners* and ImDrawListFlags_* redirect enums restored (upstream hides them behind IMGUI_DISABLE_OBSOLETE_FUNCTIONS); ImSmallStack_ size field typed ImU16; ImGuiBoxSelectState.KeyMods declared as a plain int (the DLL lays the bitfield out MS-style); ImGuiSettingsHandler.CleanupFn restored (missed by the generator). lib/akacross/test/mimgui_layout_test.sh checks every size and offset.",
+      "imgui.lua: the ImSmallStack_ template metatype removed; class blocks and default-argument lines sorted so the output is deterministic.",
+      "mimgui's Win32 backend changes re-applied to upstream 1.93.1 (native/v1_93_1/mimgui_win32.patch); mimgui_compat.cpp and the ImVector wrappers follow the RoundCorners and ImGuiTextRange renames."
     ]
   }
 }

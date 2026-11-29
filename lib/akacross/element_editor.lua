@@ -26,7 +26,7 @@
     and before modals. The consumer owns OnFrame, compositor content, cursor
     registration and Escape routing. No state here is persisted.
 ]]
-local M = { _VERSION = '0.2.2' }
+local M = { _VERSION = '0.2.3' }
 local imgui = require('akacross.mimgui')
 local akui = require('akacross.ui')
 local imgui_funcs = require('akacross.imgui_funcs')
@@ -93,7 +93,7 @@ function M.new(deps)
     end
 
     local function u32(r, g, b, a)
-        return imgui.GetColorU32Vec4(imgui.ImVec4(r, g, b, a))
+        return imgui.GetColorU32_Vec4(imgui.ImVec4(r, g, b, a))
     end
 
     local palette
@@ -128,8 +128,8 @@ function M.new(deps)
 
     local function rect(dl, x1, y1, x2, y2, col, fill)
         v1.x, v1.y, v2.x, v2.y = x1, y1, x2, y2
-        if fill then dl:AddRectFilled(v1, v2, fill, 3, 15) end
-        dl:AddRect(v1, v2, col, 3, 15, 1)
+        if fill then dl:AddRectFilled(v1, v2, fill, 3) end
+        dl:AddRect(v1, v2, col, 3, 1)
     end
 
     -- A name tag on the box's top edge, slightly smaller than menu text.
@@ -143,7 +143,7 @@ function M.new(deps)
         local top = y - size - py * 2 - 1
         if top < 0 then top = y + 1 end
         v1.x, v1.y, v2.x, v2.y = x, top, x + tw + px * 2, top + size + py * 2
-        dl:AddRectFilled(v1, v2, pal.tag, 3, 15)
+        dl:AddRectFilled(v1, v2, pal.tag, 3)
         v1.x, v1.y = x + px, top + py
         addText(dl, font, size, v1, textColour or pal.tagText, text, nil, 0)
     end
