@@ -1,6 +1,17 @@
 {
     "entries": [
         {
+            "version": "1.3.1",
+            "api": 2,
+            "supports": [
+                2
+            ],
+            "changes": [
+                "Fixed updates stopping with \"device or resource busy\" once more than six files had to download. The next download was started from inside the previous one's completion callback, which MoonLoader refuses; it now starts from the update thread instead.",
+                "The Shared runtime window's Changes button no longer tabs you out of the game. It asked GitLab for the changelog at the wrong path and got an error page; it now fetches lib/akacross/changelog.json and shows it in the window like a mod's."
+            ]
+        },
+        {
             "version": "1.3.0",
             "api": 2,
             "supports": [

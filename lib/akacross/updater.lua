@@ -30,7 +30,7 @@
     Most mods use the release flow below (M.release) instead.
 ]]
 
-local M = { _VERSION = '0.5.0' }
+local M = { _VERSION = '0.5.1' }
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -336,7 +336,8 @@ local STATE_DEFAULTS = {checkForUpdates = false, beta = false, branch = '', last
 
 --- release{label, mod, version, scriptPath, repo, repos, entry, channels,
 --- defaultBranch, command, say, toast, log, reload, changeLog (or
---- lib/<mod>/changelog.json; changeLogPath, decodeJson), onChannel,
+--- lib/<mod>/changelog.json; changeLogPath, decodeJson), changelogFile (its
+--- path in the repo, default changelog.json), onChannel,
 --- beforeInstall, legacy} -> the mod's release flow. `legacy` ->
 --- {beta, updateInProgress, lastVersion, branch}: read once, when
 --- update.json is first written. `repos` = {channel = repo} serves a
@@ -389,6 +390,10 @@ function M.runtimeRelease(parent)
     return M.release{
         label = 'Shared runtime', mod = deps.RUNTIME, version = (ok and version) or '0.0.0',
         repo = deps.RUNTIME_REPO, entryless = true, quietOffers = true,
+        -- The runtime repo is a lib/ tree: its changelog is not at the root.
+        -- Asking for the root one got GitLab's 404 page, and the game lost
+        -- focus every time the runtime's Changes was opened (2026-11-29).
+        changelogFile = ('lib/%s/changelog.json'):format(deps.RUNTIME),
         say = parent and parent.say, toast = parent and parent.toast, log = parent and parent.log,
         reload = function() M.reloadRuntimeScripts() end,
     }
@@ -997,7 +1002,7 @@ function Release:changelog(force, onDone)
     end
     st.status, st.branch = 'loading', branch
     st.note = ('Fetching the changelog from the %s branch...'):format(branch)
-    self:fetchJson(self:branchUrl(branch) .. 'changelog.json', 'changelog.json.tmp', function(data)
+    self:fetchJson(self:branchUrl(branch) .. (self.o.changelogFile or 'changelog.json'), 'changelog.json.tmp', function(data)
         if st.branch ~= branch then return end
         local list = {}
         if type(data) == 'table' and type(data.entries) == 'table' then

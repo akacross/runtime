@@ -22,7 +22,7 @@
 ]]
 
 local deps = {}
-deps._VERSION = '0.12.1'
+deps._VERSION = '0.12.2'
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -1408,15 +1408,20 @@ function deps.applyPlan(items, cfg, onDone)
     local concurrency = math.max(1, cfg.concurrency or 6)
 
     -- status 6 (end of data) means it arrived; 58 (end of download) comes
-    -- after every download, failed or not, and frees its slot
-    local nextItem, start = 1, nil
+    -- after every download, failed or not, and frees its slot.
+    --
+    -- The callback only records; the batch thread below starts the next
+    -- download. MoonLoader runs these callbacks while holding the downloader's
+    -- lock, so calling downloadUrlToFile from inside one throws "device or
+    -- resource busy" (seen first on runtime 1.3.0, the first batch longer than
+    -- the concurrency limit, so the first to refill a slot).
+    local nextItem = 1
     local function finish(item)
         if item.finished then return end
         item.finished = true
         finished = finished + 1
-        start()
     end
-    start = function()
+    local function start()
         while nextItem <= total and nextItem - 1 - finished < concurrency do
             local item = items[nextItem]
             nextItem = nextItem + 1
@@ -1438,6 +1443,7 @@ function deps.applyPlan(items, cfg, onDone)
         local waited, seen = 0, -1
         while finished < total and waited < timeoutMs do
             wait(100)
+            start()
             if finished ~= seen then seen, waited = finished, 0 else waited = waited + 100 end
         end
         wait(250) -- settle: status 6 fires before the handle closes
