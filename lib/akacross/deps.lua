@@ -22,7 +22,7 @@
 ]]
 
 local deps = {}
-deps._VERSION = '0.12.2'
+deps._VERSION = '0.13.0'
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -561,13 +561,10 @@ function deps.selfHeal(cfg)
         end)
     end
 
-    deps.thread(function()
-        local waited = 0
-        while done < total and waited < 60000 do wait(250); waited = waited + 250 end
-        wait(500)  -- settle: status 6 fires before the handle closes
-
+    local function urlOf(rel) return (cfg.urls and cfg.urls[rel]) or (cfg.baseUrl .. rel) end
+    local function collect(list)
         local bad = {}
-        for _, rel in ipairs(missing) do
+        for _, rel in ipairs(list) do
             local path = pathFor(rel)
             local ok = false
             local f = io.open(path, 'rb')
@@ -578,6 +575,34 @@ function deps.selfHeal(cfg)
                 ok = #head > 0 and not head:find('^%s*<') and loadfile(path) ~= nil
             end
             if not ok then os.remove(path); bad[#bad + 1] = rel end
+        end
+        return bad
+    end
+
+    deps.thread(function()
+        local waited = 0
+        while done < total and waited < 60000 do wait(250); waited = waited + 250 end
+        wait(500)  -- settle: status 6 fires before the handle closes
+
+        local bad = collect(missing)
+        -- one more try from the GitHub copy, started from this thread
+        local retry = {}
+        for _, rel in ipairs(bad) do if deps.mirrorUrl(urlOf(rel)) then retry[#retry + 1] = rel end end
+        if #retry > 0 then
+            done, total = 0, #retry
+            for _, rel in ipairs(retry) do
+                downloadUrlToFile(deps.mirrorUrl(urlOf(rel)), pathFor(rel), function(_, status)
+                    if status == 6 then done = done + 1 end
+                end)
+            end
+            waited = 0
+            while done < total and waited < 60000 do wait(250); waited = waited + 250 end
+            wait(500)
+            local still = collect(retry)
+            local mirrored = {}
+            for _, rel in ipairs(retry) do mirrored[rel] = true end
+            for _, rel in ipairs(bad) do if not mirrored[rel] then still[#still + 1] = rel end end
+            bad = still
         end
 
         if #bad > 0 then
@@ -637,7 +662,41 @@ deps.MANIFEST_SCHEMA = 1
     at the runtime tag it was built with; the resolver treats both alike.
 ]]
 deps.RUNTIME = 'akacross'
-deps.RUNTIME_REPO = 'https://gitlab.com/akacross/runtime'
+deps.HOST = 'https://updates.akacross.com/akacross'
+deps.RUNTIME_REPO = deps.HOST .. '/runtime'
+
+-- Public files have a copy on GitHub at the same ref. A download from our
+-- host (or a GitLab URL in a manifest from before the move) that does not
+-- arrive or fails its checks is tried once more there. Anything else
+-- (admintools, other hosts) has no mirror.
+local MIRRORS = {
+    '^https://updates%.akacross%.com/akacross/([^/]+)/%-/raw/(.+)$',
+    '^https://gitlab%.com/akacross/([^/]+)/%-/raw/(.+)$',
+}
+deps.MIRROR_BASE = 'https://raw.githubusercontent.com/akacross/'
+
+deps.useMirrors = true
+
+--- mirrorUrl(url) -> the GitHub copy of a public file's URL, or nil.
+function deps.mirrorUrl(url)
+    if type(url) ~= 'string' or not deps.useMirrors then return nil end
+    for _, pattern in ipairs(MIRRORS) do
+        local repo, rest = url:match(pattern)
+        if repo then return deps.MIRROR_BASE .. repo .. '/' .. rest end
+    end
+    return nil
+end
+
+--- withMirrors(urls) -> the list with each URL's mirror right after it.
+function deps.withMirrors(urls)
+    local out = {}
+    for _, url in ipairs(urls or {}) do
+        out[#out + 1] = url
+        local m = deps.mirrorUrl(url)
+        if m then out[#out + 1] = m end
+    end
+    return out
+end
 
 --- The installed runtime's version: its manifest's, else (a working copy) its
 --- changelog's newest entry, else nil.
@@ -1396,66 +1455,68 @@ function deps.applyPlan(items, cfg, onDone)
     local log = cfg.log or DEFAULT_LOG
     if #items == 0 then onDone(true, 'nothing to do', 0, {installed = {}, failed = {}}) return end
 
-    local total, finished = #items, 0
+    local total = #items
     for _, item in ipairs(items) do
         item.staging = item.target .. '.new'
-        item.arrived, item.finished = nil, nil
-        os.remove(item.staging)
+        item.fetchUrl, item.why = nil, nil
         local folder = item.target:match('^(.*)[\\/][^\\/]+$')
         if folder then createDirectory(folder) end
     end
     local timeoutMs = cfg.timeoutMs or 60000
     local concurrency = math.max(1, cfg.concurrency or 6)
 
-    -- status 6 (end of data) means it arrived; 58 (end of download) comes
-    -- after every download, failed or not, and frees its slot.
+    -- Downloads one list from the batch thread. Status 6 (end of data) means
+    -- it arrived; 58 (end of download) comes after every download, failed or
+    -- not, and frees its slot.
     --
-    -- The callback only records; the batch thread below starts the next
-    -- download. MoonLoader runs these callbacks while holding the downloader's
-    -- lock, so calling downloadUrlToFile from inside one throws "device or
-    -- resource busy" (seen first on runtime 1.3.0, the first batch longer than
-    -- the concurrency limit, so the first to refill a slot).
-    local nextItem = 1
-    local function finish(item)
-        if item.finished then return end
-        item.finished = true
-        finished = finished + 1
-    end
-    local function start()
-        while nextItem <= total and nextItem - 1 - finished < concurrency do
-            local item = items[nextItem]
-            nextItem = nextItem + 1
-            log('downloading ' .. item.url)
-            downloadUrlToFile(item.url, item.staging, function(_, status)
-                if status == 6 then item.arrived = true; finish(item)
-                elseif status == 58 then finish(item) end
-            end)
+    -- The callback only records; this thread starts the next download.
+    -- MoonLoader runs these callbacks while holding the downloader's lock, so
+    -- calling downloadUrlToFile from inside one throws "device or resource
+    -- busy" (seen first on runtime 1.3.0, the first batch longer than the
+    -- concurrency limit, so the first to refill a slot).
+    -- begin(list) starts the first downloads at once (callers and tests see
+    -- them queued on return); drive() runs the rest from the batch thread.
+    local function begin(list)
+        local count, finished, nextItem = #list, 0, 1
+        for _, item in ipairs(list) do
+            item.arrived, item.finished = nil, nil
+            os.remove(item.staging)
+        end
+        local function finish(item)
+            if item.finished then return end
+            item.finished = true
+            finished = finished + 1
+        end
+        local function start()
+            while nextItem <= count and nextItem - 1 - finished < concurrency do
+                local item = list[nextItem]
+                nextItem = nextItem + 1
+                local url = item.fetchUrl or item.url
+                log('downloading ' .. url)
+                downloadUrlToFile(url, item.staging, function(_, status)
+                    if status == 6 then item.arrived = true; finish(item)
+                    elseif status == 58 then finish(item) end
+                end)
+            end
+        end
+        start()
+        return function()
+            local waited, seen = 0, -1
+            while finished < count and waited < timeoutMs do
+                wait(100)
+                start()
+                if finished ~= seen then seen, waited = finished, 0 else waited = waited + 100 end
+            end
+            wait(250) -- settle: status 6 fires before the handle closes
         end
     end
 
-    local function fail(failed, message, count, installed)
-        for _, item in ipairs(failed) do os.remove(item.staging) end
-        onDone(false, message, count, {installed = installed or {}, failed = failed})
-    end
-
-    -- One thread owns the batch; downloads that stop finishing end it.
-    deps.thread(function()
-        local waited, seen = 0, -1
-        while finished < total and waited < timeoutMs do
-            wait(100)
-            start()
-            if finished ~= seen then seen, waited = finished, 0 else waited = waited + 100 end
-        end
-        wait(250) -- settle: status 6 fires before the handle closes
-
-        local good, failed, why1 = {}, {}, nil
-        local function reject(item, why)
-            failed[#failed + 1] = item
-            item.why = why
-            why1 = why1 or ('%s failed validation (%s)'):format(item.url, tostring(why))
-        end
+    -- Checks one downloaded list: valid items, and the rest with item.why.
+    local function check(list)
+        local good, valid, bad = {}, {}, {}
+        local function reject(item, why) item.why = why; bad[#bad + 1] = item end
         local hashItems, hashPaths = {}, {}
-        for _, item in ipairs(items) do
+        for _, item in ipairs(list) do
             if not item.arrived then
                 reject(item, item.finished and 'download failed' or 'timed out')
             else
@@ -1475,12 +1536,10 @@ function deps.applyPlan(items, cfg, onDone)
                 end
             end
         end
-
         -- Hashing can be CPU-heavy (the pure-Lua fallback): off the game thread.
         local hashes = #hashPaths > 0 and hashStagedFiles(hashPaths) or {}
         local hashOf = {}
         for i, item in ipairs(hashItems) do hashOf[item] = hashes[i] or false end
-        local valid = {}
         for _, item in ipairs(good) do
             local ok, why = true, nil
             if item.sha256 then
@@ -1494,6 +1553,45 @@ function deps.applyPlan(items, cfg, onDone)
             end
             if ok and cfg.validate then ok, why = cfg.validate(item, item.staging) end
             if ok then valid[#valid + 1] = item else reject(item, why) end
+        end
+        return valid, bad
+    end
+
+    local function fail(failed, message, count, installed)
+        for _, item in ipairs(failed) do os.remove(item.staging) end
+        onDone(false, message, count, {installed = installed or {}, failed = failed})
+    end
+
+    -- One thread owns the batch; downloads that stop finishing end it.
+    local drive = begin(items)
+    deps.thread(function()
+        drive()
+        local valid, failed = check(items)
+
+        -- Whatever did not come from our host gets one more try from its
+        -- GitHub copy (same ref, same bytes, same hash).
+        local retry = {}
+        for _, item in ipairs(failed) do
+            local mirror = cfg.mirrors ~= false and deps.useMirrors and deps.mirrorUrl(item.url)
+            if mirror then
+                log(('%s: %s - trying %s'):format(item.url, tostring(item.why), mirror))
+                item.fetchUrl = mirror
+                retry[#retry + 1] = item
+            end
+        end
+        if #retry > 0 then
+            local kept = {}
+            for _, item in ipairs(failed) do if not item.fetchUrl then kept[#kept + 1] = item end end
+            begin(retry)()
+            local valid2, failed2 = check(retry)
+            for _, item in ipairs(valid2) do valid[#valid + 1] = item end
+            for _, item in ipairs(failed2) do kept[#kept + 1] = item end
+            failed = kept
+        end
+
+        local why1
+        for _, item in ipairs(failed) do
+            why1 = why1 or ('%s failed validation (%s)'):format(item.fetchUrl or item.url, tostring(item.why))
         end
 
         if #failed > 0 and not cfg.partial then
@@ -1513,7 +1611,8 @@ function deps.applyPlan(items, cfg, onDone)
                 installed[#installed + 1] = item
                 log('installed ' .. item.target)
             elseif cfg.partial then
-                reject(item, ('could not install (%s)'):format(tostring(err)))
+                item.why = ('could not install (%s)'):format(tostring(err))
+                failed[#failed + 1] = item
                 why1 = ('could not install %s (%s)'):format(item.target, tostring(err))
             else
                 fail(items, ('could not install %s (%s)'):format(item.target, tostring(err)), #installed, installed)
@@ -1526,8 +1625,6 @@ function deps.applyPlan(items, cfg, onDone)
         end
         onDone(true, 'installed', #installed, {installed = installed, failed = {}})
     end)
-
-    start()
 end
 
 -- ---------------------------------------------------------------------------
@@ -1626,7 +1723,7 @@ function deps.fallbackFiles(cfg, stale)
     return out, urls
 end
 
-deps.RUNTIME_RELEASES = 'https://gitlab.com/akacross/runtime/-/releases'
+deps.RUNTIME_RELEASES = 'https://github.com/akacross/runtime/releases'
 
 --- repairNotice(label, count, message): a failed repair said in chat once
 --- SA-MP is up; the script stays parked, so the log alone went unseen
@@ -1660,7 +1757,7 @@ function deps.sync(cfg)
     if not own or own.version ~= cfg.version then
         local state = readState(statePath)
         local key = 'manifest:' .. cfg.mod
-        local urls = cfg.manifestUrls or {}
+        local urls = deps.withMirrors(cfg.manifestUrls or {})
         if #urls > 0 and state[key] ~= cfg.version then
             state[key] = cfg.version
             createDirectory(stateDir)

@@ -30,7 +30,7 @@
     Most mods use the release flow below (M.release) instead.
 ]]
 
-local M = { _VERSION = '0.5.1' }
+local M = { _VERSION = '0.6.0' }
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -492,8 +492,26 @@ end
 
 -- Fetch a JSON file into a scratch path, decode it, delete the scratch.
 -- callback(data | nil). Only text starting with `{` reaches decodeJson.
-function Release:fetchJson(url, name, callback)
-    local path = self:scratch(name)
+-- A host that never answers: M.fetch calls back only on arrival.
+M.FETCH_TIMEOUT_MS = 15000
+
+function Release:fetchJson(url, name, callback, mirrored)
+    local path = self:scratch(mirrored and (name .. '.mirror') or name)
+    local settled = false
+    local function deliver(data)
+        if settled then return end
+        settled = true
+        -- nothing usable from our host: once more from the GitHub copy
+        if data == nil and not mirrored then
+            local okDeps, deps = pcall(require, 'akacross.deps')
+            local mirror = okDeps and deps.mirrorUrl and deps.mirrorUrl(url)
+            if mirror then
+                logf(self, 'warn', '%s gave no usable answer - trying %s', url, mirror)
+                return self:fetchJson(mirror, name, callback, true)
+            end
+        end
+        callback(data)
+    end
     M.fetch({{url = url, path = path, replace = true}}, function(started)
         local file = started and io.open(path, 'r')
         local text = file and file:read('*a')
@@ -504,8 +522,16 @@ function Release:fetchJson(url, name, callback)
             local ok, decoded = pcall(decodeJson, text)
             if ok and type(decoded) == 'table' then data = decoded end
         end
-        callback(data)
+        deliver(data)
     end)
+    if type(lua_thread) == 'table' then
+        local creator = coroutine.running()
+        lua_thread.create(function()
+            local _ = creator   -- holds its creator coroutine: see deps.thread
+            wait(M.FETCH_TIMEOUT_MS)
+            deliver(nil)
+        end)
+    end
 end
 
 -- update.json -> the normalized release: version (top level, else the

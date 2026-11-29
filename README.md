@@ -20,8 +20,9 @@ moonloader/
   lib/akacross/manifest.lua   release manifest (hashes for the updater)
 ```
 
-Each mod's manifest pins its `lib/akacross` files to the runtime tag it was
-built against (`v<version>`), so a mod never receives runtime files it was not
+Players download from `https://updates.akacross.com/akacross/runtime/-/raw/<tag>/`,
+with this GitHub repository as the fallback. Each mod's manifest pins its
+`lib/akacross` files to the runtime tag it was built against (`v<version>`), so a mod never receives runtime files it was not
 tested with.
 
 Needs MoonLoader 026, and SAMPFUNCS and CLEO or moonsamp.

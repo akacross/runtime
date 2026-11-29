@@ -1,6 +1,18 @@
 {
     "entries": [
         {
+            "version": "1.4.0",
+            "api": 2,
+            "supports": [
+                2
+            ],
+            "changes": [
+                "Updates and repairs now download from updates.akacross.com instead of GitLab, which kept refusing players with rate limits.",
+                "If updates.akacross.com is down or answers with an error, the same file is fetched from its copy on GitHub, so updates and repairs keep working. Older GitLab links in a mod's files get the same GitHub fallback.",
+                "An update check that gets no answer gives up after 15 seconds instead of waiting forever, and then tries GitHub."
+            ]
+        },
+        {
             "version": "1.3.1",
             "api": 2,
             "supports": [
