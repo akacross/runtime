@@ -1,6 +1,18 @@
 {
     "entries": [
         {
+            "version": "1.4.2",
+            "date": "11/30/26",
+            "api": 2,
+            "supports": [
+                2
+            ],
+            "changes": [
+                "New shared error reporting for every akacross mod. Errors are always written to logs\\<mod>\\ on your PC. If you turn reports on, they are also sent to akacross.com so they can be fixed. Reports are off until you turn them on, and the choice covers every mod.",
+                "A report holds the mod and its version, the error and its traceback, the MoonLoader and SA-MP versions and the server name. Your game folder, Windows user name and nickname are removed first. Builds with locally edited files do not report."
+            ]
+        },
+        {
             "version": "1.4.1",
             "date": "11/29/26",
             "api": 2,
