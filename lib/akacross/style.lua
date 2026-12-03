@@ -4,7 +4,7 @@
     with the UI factor); fractions (alignment, alpha) stay as they are.
 ]]
 
-local M = { _VERSION = '0.10.4' }
+local M = { _VERSION = '0.10.5' }
 
 local imgui = require('akacross.mimgui')
 local scaleM = require('akacross.scale')
@@ -323,10 +323,17 @@ local tbA, tbB = ImVec2(0, 0), ImVec2(0, 0)
 local tbBtn = ImVec2(0, 0)
 local tbCursor = ImVec2(0, 0)
 
+-- The window's width as a number (GetWindowSize made an ImVec2 per call).
+local function windowWidth()
+    if imgui.GetWindowWidth then return imgui.GetWindowWidth() end
+    return imgui.GetWindowSize().x
+end
+
 function M.titleBar(opts)
     local dl   = imgui.GetWindowDrawList()
     local wpos = imgui.GetWindowPos()
-    local wsz  = imgui.GetWindowSize()
+    local wszX = windowWidth()
+    local style = imgui.GetStyle()   -- once: each call boxed a new pointer
     local h    = opts.scaledHeight or scaleM.f(opts.height or TITLEBAR_H)
 
     -- Only the top corners are rounded (they follow WindowRounding; the
@@ -335,10 +342,10 @@ function M.titleBar(opts)
     -- fill reaches the corners and the close button is not culled.
     local fill = opts.color or CARD_TEXT
     tbA.x, tbA.y = wpos.x, wpos.y
-    tbB.x, tbB.y = wpos.x + wsz.x, wpos.y + h
+    tbB.x, tbB.y = wpos.x + wszX, wpos.y + h
     imgui.PushClipRect(tbA, tbB, false)
     dl:AddRectFilled(tbA, tbB, packABGR(fill),
-        imgui.GetStyle().WindowRounding, imgui.DrawFlags.RoundTop)
+        style.WindowRounding, imgui.DrawFlags.RoundTop)
 
     -- Title text, vertically centred, placed here rather than through
     -- TextColoredRGB's align: that aligns within the padded content region
@@ -355,8 +362,8 @@ function M.titleBar(opts)
         local textW = imgui_funcs.calcTextSize(opts.title).x
         -- The furthest right the title may start: clear of every square on
         -- the right. Too long to centre, it slides left.
-        local maxX = wsz.x - inset - nRight * h - textW
-        local want = opts.align == 'center' and (wsz.x - textW) * 0.5 or maxX
+        local maxX = wszX - inset - nRight * h - textW
+        local want = opts.align == 'center' and (wszX - textW) * 0.5 or maxX
         titleX = math.max(math.min(want, maxX), inset)
     end
     tbCursor.x = wpos.x + titleX
@@ -373,7 +380,7 @@ function M.titleBar(opts)
         for i = 1, nAct do
             local act = actions[i]
             local fromRight = closeSlots + (nAct - i + 1)
-            tbCursor.x = wpos.x + wsz.x - fromRight * btn
+            tbCursor.x = wpos.x + wszX - fromRight * btn
             tbCursor.y = wpos.y
             imgui.SetCursorScreenPos(tbCursor)
             imgui.PushStyleColor(imgui.Col.Button, act.lit and ACTION_LIT or ACTION_REST)
@@ -392,7 +399,7 @@ function M.titleBar(opts)
     end
 
     if opts.onClose then
-        tbCursor.x = wpos.x + wsz.x - btn
+        tbCursor.x = wpos.x + wszX - btn
         tbCursor.y = wpos.y
         imgui.SetCursorScreenPos(tbCursor)
         -- Transparent: the glyph sits on the painted bar.
@@ -412,8 +419,8 @@ function M.titleBar(opts)
     imgui.PopClipRect()
 
     -- Leave the cursor below the bar, back at the window's padded left edge.
-    tbCursor.x = wpos.x + imgui.GetStyle().WindowPadding.x
-    tbCursor.y = wpos.y + h + imgui.GetStyle().ItemSpacing.y
+    tbCursor.x = wpos.x + style.WindowPadding.x
+    tbCursor.y = wpos.y + h + style.ItemSpacing.y
     imgui.SetCursorScreenPos(tbCursor)
     return h
 end

@@ -17,7 +17,7 @@
     Data only; the mimgui runtime feeds it and does the ImGui side.
 ]]
 
-local M = { _VERSION = '0.1.4' }
+local M = { _VERSION = '0.1.5' }
 
 -- Win32 message ids. Double-clicks are presses: ImGui treats them as one.
 local DOWN = { [0x201] = 1, [0x203] = 1, [0x204] = 2, [0x206] = 2, [0x207] = 3, [0x209] = 3 }
@@ -164,38 +164,49 @@ function M.install(mimgui, dx9, imguiM, imguiVersion)
         imguiM.lib.ImGuiIO_AddMousePosEvent(raw, x, y)
     end
 
+    -- The protected steps are plain functions given their arguments: a closure
+    -- per message and per NewFrame was garbage on every frame of every script.
+    local function gateMessage(msg, lparam)
+        if msg == 0x0008 then g:reset() end   -- WM_KILLFOCUS
+        -- only the wheel reads the cursor position
+        local cx, cy
+        if WHEEL[msg] then cx, cy = cursor() end
+        if g:message(msg, lparam, cx, cy) then return true end
+        -- Withheld: also not consumed, so the script on top gets it.
+        imguiM.GetIO().WantCaptureMouse = false
+        return false
+    end
+
     local deliver = dx9.WindowMessage
     dx9.WindowMessage = function(self, msg, wparam, lparam)
         if GATED[msg] and not g.reported then
-            local ok, pass = pcall(function()
-                if msg == 0x0008 then g:reset() end   -- WM_KILLFOCUS
-                -- only the wheel reads the cursor position
-                local cx, cy
-                if WHEEL[msg] then cx, cy = cursor() end
-                if g:message(msg, lparam, cx, cy) then return true end
-                -- Withheld: also not consumed, so the script on top gets it.
-                imguiM.GetIO().WantCaptureMouse = false
-                return false
-            end)
+            local ok, pass = pcall(gateMessage, msg, lparam)
             if not ok then report(pass)
             elseif not pass then return 0 end
         end
         return deliver(self, msg, wparam, lparam)
     end
 
+    -- ImGui's "no mouse" position, made once: assigning it copies the struct.
+    local hiddenPos
+    local function gateFrame()
+        local cx, cy = cursor()
+        local hide, restore = g:frame(isButtonDown, cx, cy)
+        if hide then
+            if queued then addMousePos(HIDDEN, HIDDEN)
+            else
+                hiddenPos = hiddenPos or imguiM.ImVec2(HIDDEN, HIDDEN)
+                imguiM.GetIO().MousePos = hiddenPos
+            end
+        elseif restore and queued and cx then
+            addMousePos(cx, cy)
+        end
+    end
+
     local newFrame = imguiM.NewFrame
     imguiM.NewFrame = function(...)
         if not g.reported then
-            local ok, err = pcall(function()
-                local cx, cy = cursor()
-                local hide, restore = g:frame(isButtonDown, cx, cy)
-                if hide then
-                    if queued then addMousePos(HIDDEN, HIDDEN)
-                    else imguiM.GetIO().MousePos = imguiM.ImVec2(HIDDEN, HIDDEN) end
-                elseif restore and queued and cx then
-                    addMousePos(cx, cy)
-                end
-            end)
+            local ok, err = pcall(gateFrame)
             if not ok then report(err) end
         end
         return newFrame(...)

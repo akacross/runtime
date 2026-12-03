@@ -6,7 +6,7 @@ script_properties('work-in-pause')
 
 -- /perf (akacross.perf): first, so it sees this script's waits and handlers. Inert until /perf.
 do local ok, perf = pcall(require, 'akacross.perf'); if ok then perf.setup{env = getfenv(1)} end end
-local _VERSION = '0.10.1'
+local _VERSION = '0.10.2'
 local imgui = require('akacross.mimgui')
 local bit = require('bit')
 local ffi = require('ffi')
@@ -170,7 +170,14 @@ function EXPORTS.present(id, path, layer, ptr, imguiVersion)
     if (imguiVersion or '1.72') ~= (imgui._IMGUI_VERSION or '1.72')
        or type(imgui.RenderForeign) ~= 'function' then return false end
     local at = currentFrame()
-    lastFrame[id] = {path = path, layer = layer, ptr = ptr, at = at}
+    -- The entry is reused (a table per present per script was garbage every
+    -- frame); a present replaces a sticky frame, as a new entry did.
+    local entry = lastFrame[id]
+    if entry then
+        entry.path, entry.layer, entry.ptr, entry.at, entry.sticky = path, layer, ptr, at, nil
+    else
+        lastFrame[id] = {path = path, layer = layer, ptr = ptr, at = at}
+    end
     paintedLayer[id] = layer
     -- painted, so its windows are still where it declared them
     windows:touch(id, at)
@@ -219,16 +226,19 @@ end
 -- Did this script's window get clicked? Overlapping menus all see the click in
 -- their own contexts; only this script knows the stacking, so it answers true
 -- for the window on top at that point. The winner raises itself.
+-- The protected bodies are plain functions given their arguments (a closure
+-- per call was garbage on every frame a pointer was up).
+local function focusAtBody(id, stream, x, y)
+    local owner, won = windows:pointOwner(currentFrame(), live, x, y,
+                                          seqOfOwner, layerOfOwner)
+    if owner ~= id or won ~= stream then return 0 end
+    nextSeq = nextSeq + 1
+    seqOf[id] = nextSeq
+    return nextSeq
+end
 function EXPORTS.focusAt(id, path, stream, x, y)
     if stopped or not live(id, path) then return false end
-    local ok, result = pcall(function()
-        local owner, won = windows:pointOwner(currentFrame(), live, x, y,
-                                              seqOfOwner, layerOfOwner)
-        if owner ~= id or won ~= stream then return 0 end
-        nextSeq = nextSeq + 1
-        seqOf[id] = nextSeq
-        return nextSeq
-    end)
+    local ok, result = pcall(focusAtBody, id, stream, x, y)
     if not ok then log(result); return 0 end
     return result or 0
 end
@@ -244,24 +254,26 @@ end
 -- Is another script's window on top at this point? What akacross.mimgui.gate
 -- asks before letting mouse input into a context, answered with the
 -- compositor's own ranking.
+local function coveredAtBody(id, x, y)
+    local owner = windows:pointOwner(currentFrame(), live, x, y,
+                                     seqOfOwner, layerOfOwner)
+    return owner ~= nil and owner ~= id
+end
 function EXPORTS.coveredAt(id, path, x, y)
     if stopped or not live(id, path) then return false end
-    local ok, result = pcall(function()
-        local owner = windows:pointOwner(currentFrame(), live, x, y,
-                                         seqOfOwner, layerOfOwner)
-        return owner ~= nil and owner ~= id
-    end)
+    local ok, result = pcall(coveredAtBody, id, x, y)
     if not ok then log(result); return false end
     return result
 end
 
 -- One toast stack for every mod: each reports its toasts' heights per frame and
 -- gets back their offsets from the corner (akacross.overlay_toasts).
+local function toastsBody(id, path, corner, report)
+    return toasts:report(id, path, currentFrame(), corner, report, live)
+end
 function EXPORTS.toasts(id, path, corner, report)
     if stopped or not live(id, path) then return nil end
-    local ok, result = pcall(function()
-        return toasts:report(id, path, currentFrame(), corner, report, live)
-    end)
+    local ok, result = pcall(toastsBody, id, path, corner, report)
     if not ok then log(result); return nil end
     return result
 end
@@ -330,6 +342,22 @@ local function frameOff()
     frameInstalled = false
 end
 
+-- A frame's pointer as cdata, cast once per pointer value and kept on its
+-- entry: producers present the same ImDrawData every frame, and a cast with a
+-- string ctype parsed the type and boxed a new pointer per call.
+local VOIDP, DRAWDATAP = ffi.typeof('void*'), nil
+local function voidOf(f)
+    if f.voidFor ~= f.ptr then f.void, f.voidFor = ffi.cast(VOIDP, f.ptr), f.ptr end
+    return f.void
+end
+local function dataOf(f)
+    if f.dataFor ~= f.ptr then
+        DRAWDATAP = DRAWDATAP or ffi.typeof('ImDrawData*')
+        f.data, f.dataFor = ffi.cast(DRAWDATAP, f.ptr), f.ptr
+    end
+    return f.data
+end
+
 local function byPaint(a, b)
     local fa, fb = lastFrame[a], lastFrame[b]
     if fa.layer ~= fb.layer then return fa.layer < fb.layer end
@@ -381,10 +409,10 @@ local function renderOneByOne()
         local id = order[i]
         local f = lastFrame[id]
         if f then
-            if MERGE and not counted(ffi.cast('ImDrawData*', f.ptr)) then
+            if MERGE and not counted(dataOf(f)) then
                 refuse(id, 'its lists disagree with its totals')
             else
-                local ok, err = pcall(imgui.RenderForeign, ffi.cast('void*', f.ptr))
+                local ok, err = pcall(imgui.RenderForeign, voidOf(f))
                 if not ok then log(err) end
             end
         end
@@ -395,6 +423,20 @@ end
 -- (and with the frame layer on, queued) in core.dll. A frame on another
 -- display is drawn on its own at Present. false: no DLL, do it in Lua.
 local nativeFrames, nativeRefused, nativeCap = nil, nil, 0
+-- AkMerge's answer read as an address and cast once per address: a returned
+-- pointer boxed a new cdata on every present with the frame layer off.
+local mergeAddr, mergeAt, mergeVoid = nil, nil, nil
+local function mergeNative(lib, n)
+    if mergeAddr == nil then
+        local ok, fn = pcall(function() return lib.AkMerge_addr end)
+        mergeAddr = ok and fn or false
+    end
+    if not mergeAddr then return lib.AkMerge(nativeFrames, n, nativeRefused) end
+    local a = mergeAddr(nativeFrames, n, nativeRefused)
+    if a == 0 then return nil end
+    if a ~= mergeAt then mergeAt, mergeVoid = a, ffi.cast(VOIDP, a) end
+    return mergeVoid
+end
 local function paintNative()
     local lib = nativeCore()
     if not lib then return false end
@@ -405,11 +447,11 @@ local function paintNative()
         nativeRefused = ffi.new('int[?]', nativeCap)
     end
     nativeFrames[0] = ownData ~= nil and ownData or nil
-    for i = 1, orderN do nativeFrames[i] = ffi.cast('void*', lastFrame[order[i]].ptr) end
+    for i = 1, orderN do nativeFrames[i] = voidOf(lastFrame[order[i]]) end
     local queued = frameReady() and lib.AkFrame_Submit(nativeFrames, n, nativeRefused) >= 0
     frameQueued = queued
     if not queued then
-        local m = lib.AkMerge(nativeFrames, n, nativeRefused)
+        local m = mergeNative(lib, n)
         if m ~= nil then
             local ok, err = pcall(imgui.RenderForeign, m)
             if not ok then log(err) end
@@ -448,7 +490,7 @@ local function paintForeign()
     local count, idx, vtx, first = 0, 0, 0, nil
     local skip = nil   -- [i] = true: refused below, left out of the merge
     for i = 0, orderN do
-        local d = i == 0 and ownData or (i > 0 and ffi.cast('ImDrawData*', lastFrame[order[i]].ptr)) or nil
+        local d = i == 0 and ownData or (i > 0 and dataOf(lastFrame[order[i]])) or nil
         if d ~= nil and d.Valid and d.CmdListsCount > 0 then
             local v, x = counted(d)
             if not v then
@@ -475,7 +517,7 @@ local function paintForeign()
     local n = 0
     for i = 0, orderN do
         local f = i > 0 and lastFrame[order[i]] or nil
-        local d = i == 0 and ownData or (f and ffi.cast('ImDrawData*', f.ptr)) or nil
+        local d = i == 0 and ownData or (f and dataOf(f)) or nil
         if d ~= nil and d.Valid and not (skip and skip[i]) then
             for j = 0, d.CmdListsCount - 1 do mergedLists[n] = d.CmdLists[j]; n = n + 1 end
         end

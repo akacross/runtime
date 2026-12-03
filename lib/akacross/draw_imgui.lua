@@ -15,7 +15,7 @@
     "A baked face that cannot draw"). Metrics differ slightly from GDI's.
 ]]
 
-local M = { _VERSION = '0.7.0' }
+local M = { _VERSION = '0.7.1' }
 -- Logs through akacross.log when it loads, else print.
 local L do
     local ok, logM = pcall(require, 'akacross.log')
@@ -805,13 +805,67 @@ do
     end
 end
 
+-- Remembered per string, two generations of up to MEMO_MAX each: the host
+-- draws the same labels frame after frame, and a cp1251 one went through
+-- iconv (a new string) every time. The answer for a string never changes.
+local MEMO_MAX = 512
+local function memo()
+    local m = {new = {}, old = {}, n = 0}
+    function m.get(k)
+        local v = m.new[k]
+        if v == nil then
+            v = m.old[k]
+            if v ~= nil then m.put(k, v) end
+        end
+        return v
+    end
+    function m.put(k, v)
+        if m.n >= MEMO_MAX then m.old, m.new, m.n = m.new, {}, 0 end
+        m.new[k], m.n = v, m.n + 1
+    end
+    return m
+end
+local utf8Memo = memo()
+
 local function utf8ify(text)
     if not text:find('[\128-\255]') then return text end
     if not encoder then return text end
+    local done = utf8Memo.get(text)
+    if done then return done end
     local ok, out = pcall(encoder.encode, encoder, text, 'cp1251')
-    if ok and type(out) == 'string' then return out end
-    return text
+    if not (ok and type(out) == 'string') then out = text end
+    utf8Memo.put(text, out)
+    return out
 end
+
+-- A tagged string's runs, parsed once: {text or false, hex or false, ...}
+-- in the order M.text walks them (the text already UTF-8; false where a run
+-- is empty or there is no tag after it).
+local runsMemo = memo()
+local function runsOf(str)
+    local runs = runsMemo.get(str)
+    if runs then return runs end
+    runs = {}
+    local i, n = 1, #str
+    while i <= n do
+        local s, e, hex = str:find('{(%x%x%x%x%x%x)}', i)
+        local chunk
+        if not s then
+            chunk = str:sub(i)
+            i = n + 1
+        else
+            chunk = (s > i) and str:sub(i, s - 1) or nil
+            i = e + 1
+        end
+        runs[#runs + 1] = (chunk and chunk ~= '') and utf8ify(chunk) or false
+        runs[#runs + 1] = s and hex or false
+    end
+    runsMemo.put(str, runs)
+    return runs
+end
+
+-- What M.measure measures for a tagged string: the tags stripped, UTF-8.
+local strippedMemo = memo()
 
 -- The border and shadow are black at the text's own alpha, so faded text fades
 -- its outline too.
@@ -871,24 +925,15 @@ function M.text(handle, str, x, y, color)
         return true
     end
 
-    local i, n, col = 1, #str, base
-    while i <= n do
-        local s, e, hex = str:find('{(%x%x%x%x%x%x)}', i)
-        local chunk
-        if not s then
-            chunk = str:sub(i)
-            i = n + 1
-        else
-            chunk = (s > i) and str:sub(i, s - 1) or nil
-            i = e + 1
-        end
-        if chunk and chunk ~= '' then
-            local text = utf8ify(chunk)
+    local runs, col = runsOf(str), base
+    for k = 1, #runs, 2 do
+        local text, hex = runs[k], runs[k + 1]
+        if text then
             local width = measureRaw(font, size, text)
             drawRun(font, size, text, x, y, toImU32(col), flags, width)
             x = x + width
         end
-        if s then col = runColour(base, hex) end
+        if hex then col = runColour(base, hex) end
     end
     return true
 end
@@ -900,7 +945,14 @@ function M.measure(handle, str)
     if font == nil then return 0 end
 
     local text = str
-    if text:find('{', 1, true) then text = (text:gsub('{%x%x%x%x%x%x}', '')) end
+    if text:find('{', 1, true) then
+        local stripped = strippedMemo.get(str)
+        if not stripped then
+            stripped = (text:gsub('{%x%x%x%x%x%x}', ''))
+            strippedMemo.put(str, stripped)
+        end
+        text = stripped
+    end
     if text == '' then return 0 end
     return measureRaw(font, size, utf8ify(text))
 end

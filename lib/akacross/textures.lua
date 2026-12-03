@@ -20,9 +20,14 @@
                    (D3DX decoding took 157 ms per radio cover). Each axis
                    scales on its own. A file WIC cannot decode goes to D3DX;
                    the sync fallback never decodes.
+      buffers = true: a ranged read (path returns offset and size) is copied
+                   by the reader lane into a reused FFI buffer instead of
+                   coming back as a Lua string, and the texture is created
+                   from that buffer. Without lanes, with decode, or if the
+                   buffer cannot be had, it reads as before. Opt-in.
 ]]
 
-local M = { _VERSION = '0.3.2' }
+local M = { _VERSION = '0.3.3' }
 -- Logs through akacross.log when it loads, else print.
 local L do
     local ok, logM = pcall(require, 'akacross.log')
@@ -134,7 +139,7 @@ M._decode = decode   -- for the tests
 
 -- Runs in a lane (io and its arguments only) and, with a stand-in linda, as
 -- the sync fallback. A short range read is an error (never half a DDS).
-local function worker(linda, key, path, offset, size, maxBytes, maxSize)
+local function worker(linda, key, path, offset, size, maxBytes, maxSize, bufAddr, bufCap)
     local t0 = os.clock()
     local file, err = io.open(path, 'rb')
     if not file then linda:send(key, {error = tostring(err)}); return end
@@ -159,6 +164,17 @@ local function worker(linda, key, path, offset, size, maxBytes, maxSize)
         return
     end
     local readMs = (os.clock() - t0) * 1000
+    -- buffers: the bytes go into the requester's buffer (it keeps the buffer
+    -- until this answer arrives), so the game thread never gets the string.
+    -- Only a plain ranged read; anything else answers as before.
+    if bufAddr and not maxSize and #bytes <= (bufCap or 0) then
+        local okFfi, ffi = pcall(require, 'ffi')
+        if okFfi then
+            ffi.copy(ffi.cast('uint8_t *', bufAddr), bytes, #bytes)
+            linda:send(key, {size = #bytes, readMs = readMs, inBuffer = true})
+            return
+        end
+    end
     if maxSize and bytes:sub(1, 4) ~= 'DDS ' then
         t0 = os.clock()
         local dds, err = decode(bytes, maxSize)
@@ -177,10 +193,23 @@ local function reader(linda)
         local _, request = linda:receive(1.0, 'read')
         if request then
             local ok, err = pcall(worker, linda, request.key, request.path, request.offset, request.size,
-                request.maxBytes, request.maxSize)
+                request.maxBytes, request.maxSize, request.buf, request.cap)
             if not ok then linda:send(request.key, {error = tostring(err)}) end
         end
     end
+end
+
+M._worker = worker   -- for the tests
+
+-- buffers: free FFI buffers kept for reuse, at most this many (others go to
+-- the GC). A buffer is only handed out again once its read has answered.
+local BUFFER_KEEP, BUFFER_STEP = 8, 65536
+-- Every buffer a read may still write into, held here as well as by its
+-- loader: a loader dropped while its lane is mid-read cannot free one.
+local inFlight = {}
+local ffiM do
+    local ok, f = pcall(require, 'ffi')
+    ffiM = ok and f or nil
 end
 
 function M.new(opts)
@@ -201,9 +230,40 @@ function M.new(opts)
         decode = type(opts.decode) == 'table' and opts.decode or nil,
         exists = opts.exists or defaultExists,
         debug = opts.debug or function(message) L.line(message) end,
+        -- optional: false when the per-texture "read ... ms" line would go nowhere,
+        -- so it is not formatted (a few hundred bytes of garbage a texture)
+        traceOn = opts.traceOn,
+        buffers = opts.buffers == true and ffiM ~= nil,
+        pool = {},           -- free {buf, cap, addr} for buffers mode
         queue = {}, reading = {}, retiredReads = {}, pending = {}, failed = {}, fetching = {}, sequence = 0,
         linda = nil, laneGen = nil, reader = nil,
     }, Loader)
+end
+
+-- A buffer of at least `size` bytes from the pool, or a new one rounded up to
+-- BUFFER_STEP; nil when one cannot be made (the read then comes back as a
+-- string).
+function Loader:_takeBuffer(size)
+    local pool = self.pool
+    for i = #pool, 1, -1 do
+        local b = pool[i]
+        if b.cap >= size then
+            table.remove(pool, i)
+            return b
+        end
+    end
+    local cap = math.ceil(size / BUFFER_STEP) * BUFFER_STEP
+    local ok, buf = pcall(ffiM.new, 'uint8_t[?]', cap)
+    if not ok then return nil end
+    return {buf = buf, cap = cap, addr = tonumber(ffiM.cast('uintptr_t', buf))}
+end
+
+-- Back to the pool: only once nothing can still write into it (its read has
+-- answered, or the reader lane has died).
+function Loader:_giveBuffer(b)
+    if not b then return end
+    inFlight[b] = nil
+    if #self.pool < BUFFER_KEEP then self.pool[#self.pool + 1] = b end
 end
 
 function Loader:_syncRead(name, path, offset, size)
@@ -257,9 +317,12 @@ function Loader:_startRead(name, path, offset, size)
         if type(maxSize) == 'function' then maxSize = maxSize() end
         maxSize = tonumber(maxSize)
         if maxSize and maxSize < 1 then maxSize = nil end
+        local buffer = self.buffers and offset and size and not maxSize and self:_takeBuffer(size) or nil
+        if buffer then inFlight[buffer] = true end
         self.linda:send('read', {key = readKey, path = path, offset = offset, size = size,
-            maxBytes = self.maxBytes, maxSize = maxSize})
-        self.reading[name] = {key = readKey, lane = lane}
+            maxBytes = self.maxBytes, maxSize = maxSize,
+            buf = buffer and buffer.addr or nil, cap = buffer and buffer.cap or nil})
+        self.reading[name] = {key = readKey, lane = lane, buffer = buffer}
         return
     end
     if self.asyncOnly then
@@ -276,6 +339,8 @@ end
 
 function Loader:cancel(name)
     self.queue[name] = nil
+    local pending = self.pending[name]
+    if pending and pending.buffer then self:_giveBuffer(pending.buffer) end
     self.pending[name] = nil
     if self.reading[name] then
         self.reading[name].name = name
@@ -327,14 +392,21 @@ function Loader:pump()
                 self.reading[name] = nil
                 if not self.queue[name] or self.failed[name] then
                     -- cancelled while the lane was reading: drop the bytes
+                    self:_giveBuffer(request.buffer)
+                elseif value.inBuffer and request.buffer then
+                    self.pending[name] = {buffer = request.buffer, size = value.size, readMs = value.readMs or 0}
                 elseif value.bytes then
+                    self:_giveBuffer(request.buffer)
                     self.pending[name] = {bytes = value.bytes, readMs = value.readMs or 0,
                         decodeMs = value.decodeMs, decodeError = value.decodeError}
                 else
+                    self:_giveBuffer(request.buffer)
                     self.failed[name] = true
                     self.debug(('%s: read failed: %s'):format(name, tostring(value.error)))
                 end
             elseif request.lane and (request.lane.status == 'error' or request.lane.status == 'cancelled') then
+                -- the lane has stopped: nothing writes into its buffer now
+                self:_giveBuffer(request.buffer)
                 self.reading[name] = nil
                 if self.queue[name] then self.failed[name] = true end
                 self.debug(('%s: asynchronous file read %s'):format(name, request.lane.status))
@@ -344,6 +416,7 @@ function Loader:pump()
             local request = self.retiredReads[i]
             local key = self.linda:receive(0, request.key)
             if key or (request.lane and (request.lane.status == 'error' or request.lane.status == 'cancelled')) then
+                self:_giveBuffer(request.buffer)
                 table.remove(self.retiredReads, i)
             end
         end
@@ -357,16 +430,22 @@ function Loader:pump()
     end
     if not name then return end
     self.pending[name] = nil
+    local src, n
+    if data.buffer then src, n = data.buffer.buf, data.size else src, n = data.bytes, #data.bytes end
     local t0 = os.clock()
-    local ok, texture = pcall(self.imgui.CreateTextureFromFileInMemory, data.bytes, #data.bytes)
+    local ok, texture = pcall(self.imgui.CreateTextureFromFileInMemory, src, n)
     local createMs = (os.clock() - t0) * 1000
+    -- D3DX has read the bytes by the time it returns
+    if data.buffer then self:_giveBuffer(data.buffer) end
     if ok and texture then
         self.textures[name] = texture
-        local decoded = ''
-        if data.decodeError then decoded = (', WIC: %s - D3DX'):format(data.decodeError)
-        elseif data.decodeMs then decoded = (', decode %.0f ms'):format(data.decodeMs) end
-        self.debug(('%s: read %.0f ms (%s)%s, create %.0f ms, %.0f KB'):format(
-            name, data.readMs or 0, data.sync and 'sync' or 'worker', decoded, createMs, #data.bytes / 1024))
+        if not self.traceOn or self.traceOn() then
+            local decoded = ''
+            if data.decodeError then decoded = (', WIC: %s - D3DX'):format(data.decodeError)
+            elseif data.decodeMs then decoded = (', decode %.0f ms'):format(data.decodeMs) end
+            self.debug(('%s: read %.0f ms (%s)%s, create %.0f ms, %.0f KB'):format(
+                name, data.readMs or 0, data.sync and 'sync' or 'worker', decoded, createMs, n / 1024))
+        end
     else
         self.failed[name] = true
         self.debug(('%s: texture creation failed after %.0f ms'):format(name, createMs))

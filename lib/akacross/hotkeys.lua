@@ -32,7 +32,7 @@
     toggles `menu` (a bool[1]), calls it (a function), or is the mod's own
     `actions.Menu` (`menu = true`).
 ]]
-local M = { _VERSION = '0.3.2' }
+local M = { _VERSION = '0.3.3' }
 -- Logs through akacross.log when it loads, else print.
 local L do
     local ok, logM = pcall(require, 'akacross.log')
@@ -149,6 +149,11 @@ function M.poller(binds, actions, opts)
         return press and press(bind.Keys[n]) and true or false
     end
     local nextSync = 0
+    -- The keys claimed in a pass: one set kept per poller and emptied for the
+    -- next pass. A held chord (W for admintools' fly, Shift+W for autobind's
+    -- bike bind) fired every frame, and each pass built a new table. A pass
+    -- started from inside an action (depth > 1) gets a set of its own.
+    local claimedSet, claimedKeys, claimedN, depth = {}, {}, 0, 0
 
     return function()
         local now = clock()
@@ -166,12 +171,14 @@ function M.poller(binds, actions, opts)
         if opts.allow and not opts.allow() then return end
         sync()
         table.sort(order, longer) -- rebinds may change chord lengths
-        local claimed = nil
+        depth = depth + 1
+        local claimed, own = claimedSet, depth == 1
+        if not own then claimed = {} end
         for _, name in ipairs(order) do
             local bind = binds[name]
             local trigger = bind.Keys[#bind.Keys]
             if bind.Toggle[0] and #bind.Keys > 0 and #bind.Types > 0
-               and not (claimed and claimed[trigger]) and match(bind) then
+               and not claimed[trigger] and match(bind) then
                 local action = actions[name]
                 if action then
                     if not lastFired[name] or (now - lastFired[name]) >= debounce then
@@ -179,11 +186,18 @@ function M.poller(binds, actions, opts)
                         if not ok then report(name, err) end
                         lastFired[name] = now
                     end
-                    claimed = claimed or {}
-                    claimed[trigger] = true
+                    if not claimed[trigger] then
+                        claimed[trigger] = true
+                        if own then claimedN = claimedN + 1; claimedKeys[claimedN] = trigger end
+                    end
                 end
             end
         end
+        if own then
+            for i = 1, claimedN do claimed[claimedKeys[i]] = nil; claimedKeys[i] = nil end
+            claimedN = 0
+        end
+        depth = depth - 1
     end
 end
 

@@ -16,7 +16,7 @@
     An override in `priorities` (the command, the JSON config) wins.
 ]]
 
-local M = { _VERSION = '0.1.3' }
+local M = { _VERSION = '0.1.4' }
 
 local MOD = 4294967296
 -- A producer that stops declaring drops out after this many frames.
@@ -111,27 +111,35 @@ function M.new()
         scripts by it and windows within one by their own layer answers with
         what is on screen.
     ]]
+    -- Asked on every frame a pointer is up, by every script: walks the entries
+    -- as active() would (same pruning, same order) with the best candidate in
+    -- locals, so it allocates nothing.
     function w:pointOwner(frame, live, x, y, order, scriptLayer)
-        local best
-        for _, e in ipairs(self:active(frame, live)) do
-            if e.visible and e.rect
-               and x >= e.rect.x and x < e.rect.x + e.rect.w
-               and y >= e.rect.y and y < e.rect.y + e.rect.h then
-                local layer = self:layerOf(e)
-                local rank = scriptLayer and scriptLayer(e.owner) or layer
-                local seq = order and order(e.owner) or 0
-                if not best or rank > best.rank
-                   or (rank == best.rank and seq > best.seq)
-                   or (rank == best.rank and seq == best.seq and layer > best.layer)
-                   or (rank == best.rank and seq == best.seq and layer == best.layer
-                       and e.owner > best.owner) then
-                    best = {owner = e.owner, stream = e.stream, rank = rank,
-                            layer = layer, seq = seq}
+        local found, bOwner, bStream, bRank, bLayer, bSeq = false
+        for key, e in pairs(self.entries) do
+            if live and not live(e.owner, e.path) then
+                self.entries[key] = nil
+            elseif age(frame, e.frame) <= STALE_FRAMES then
+                local r = e.rect
+                if e.visible and r
+                   and x >= r.x and x < r.x + r.w
+                   and y >= r.y and y < r.y + r.h then
+                    local layer = self:layerOf(e)
+                    local rank = scriptLayer and scriptLayer(e.owner) or layer
+                    local seq = order and order(e.owner) or 0
+                    if not found or rank > bRank
+                       or (rank == bRank and seq > bSeq)
+                       or (rank == bRank and seq == bSeq and layer > bLayer)
+                       or (rank == bRank and seq == bSeq and layer == bLayer
+                           and e.owner > bOwner) then
+                        found = true
+                        bOwner, bStream, bRank, bLayer, bSeq = e.owner, e.stream, rank, layer, seq
+                    end
                 end
             end
         end
-        if not best then return nil end
-        return best.owner, best.stream
+        if not found then return nil end
+        return bOwner, bStream
     end
 
     -- occluders(owner, stream, frame, live) -> what covers this window from

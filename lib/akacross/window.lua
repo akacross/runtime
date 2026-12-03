@@ -43,7 +43,7 @@
 ]]
 
 local window = {}
-window._VERSION = '0.12.0'
+window._VERSION = '0.12.1'
 window.IDLE_HZ = 15   -- an open menu's redraw rate while nobody touches it (spec.idle overrides)
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
@@ -388,19 +388,33 @@ function Registry:layerOf(e)
     return l
 end
 
-function Registry:_rebuildDrawOrder()
-    local out, dynamic = {}, false
-    for i, n in ipairs(self.order) do
-        out[i] = n
-        if type(self.entries[n].layer) == 'function' then dynamic = true end
+function Registry:_rebuildDrawOrder(inPlace)
+    -- With a function layer (fastmap's minimap) render() runs this every
+    -- frame, before it walks the list: the list and the comparator are kept
+    -- and refilled in place (a new table and a closure a frame were most of
+    -- ui:frame/windows). add() still gets a new list: it may run from inside
+    -- a draw, while render() walks the current one.
+    local out, dynamic = inPlace and self._drawOrderBuf or nil, false
+    if not out then out = {}; self._drawOrderBuf = out end
+    local n = 0
+    for i, name in ipairs(self.order) do
+        out[i] = name
+        n = i
+        if type(self.entries[name].layer) == 'function' then dynamic = true end
     end
-    local entries = self.entries
-    table.sort(out, function(a, b)
-        local ea, eb = entries[a], entries[b]
-        local la, lb = self:layerOf(ea), self:layerOf(eb)
-        if la ~= lb then return la < lb end
-        return ea._added < eb._added
-    end)
+    for i = #out, n + 1, -1 do out[i] = nil end
+    local cmp = self._drawOrderCmp
+    if not cmp then
+        cmp = function(a, b)
+            local entries = self.entries
+            local ea, eb = entries[a], entries[b]
+            local la, lb = self:layerOf(ea), self:layerOf(eb)
+            if la ~= lb then return la < lb end
+            return ea._added < eb._added
+        end
+        self._drawOrderCmp = cmp
+    end
+    table.sort(out, cmp)
     self.drawOrder = out
     -- Re-sorted per frame only when a layer is a function.
     self._dynamicLayers = dynamic
@@ -559,7 +573,13 @@ function Registry:_wireCompositor()
         local layer, any = self:_presentLayer()
         -- Nothing visible: nothing to hand over, and nothing to draw either.
         if not any then self:release(); return end
-        local ptr = tonumber(ffiM.cast('uintptr_t', drawData))
+        -- The address as a number, converted once per address (mimgui hands
+        -- over the same ImDrawData each frame; the cast boxed a uint64 a call).
+        local ptr = self._presentPtr
+        if ptr == nil or drawData ~= self._presentFor then
+            ptr = tonumber(ffiM.cast('uintptr_t', drawData))
+            self._presentPtr, self._presentFor = ptr, drawData
+        end
         self._stuck = false   -- a present replaces a stuck frame
         if not client:present(layer, ptr, imguiM._IMGUI_VERSION or '1.72') then
             -- The host went away mid-frame: draw it ourselves.
@@ -1109,7 +1129,7 @@ function Registry:render()
                  or imgui.IsMouseClicked(2)
     -- Submitted in layer order, lowest first; ImGui keeps the interactive
     -- windows' z-order among themselves from there.
-    if self._dynamicLayers then self:_rebuildDrawOrder() end
+    if self._dynamicLayers then self:_rebuildDrawOrder(true) end
     do
         local names = self.drawOrder
         for _, name in ipairs(names) do
@@ -1183,11 +1203,19 @@ function Registry:render()
                 -- Record what ImGui actually made this window, so an
                 -- auto-resize window has a drag box next frame. Valid between
                 -- Begin and End whether or not the window is collapsed.
-                local actual = imgui.GetWindowSize()
-                if not e.measured then
-                    e.measured = imgui.ImVec2(actual.x, actual.y)
+                -- Width and height as numbers: GetWindowSize returned a new
+                -- ImVec2 per window per frame.
+                local actualW, actualH
+                if imgui.GetWindowWidth and imgui.GetWindowHeight then
+                    actualW, actualH = imgui.GetWindowWidth(), imgui.GetWindowHeight()
                 else
-                    e.measured.x, e.measured.y = actual.x, actual.y
+                    local actual = imgui.GetWindowSize()
+                    actualW, actualH = actual.x, actual.y
+                end
+                if not e.measured then
+                    e.measured = imgui.ImVec2(actualW, actualH)
+                else
+                    e.measured.x, e.measured.y = actualW, actualH
                 end
 
                 if opened then
@@ -1316,20 +1344,23 @@ end
 
 --- True while any script's ImGui text field has focus (see above). Cheap
 --- enough for a keypress; do not poll it every frame for no reason.
+-- One function for the module's life: a closure per call was garbage on
+-- every frame a bind's key was held (the hotkeys poll asks here).
+local function readTextInput()
+    local c = kernel32()
+    if not c then
+        return ownTextInput()
+    end
+    local n = tonumber(c.GetEnvironmentVariableA(TEXT_INPUT_VAR, tickBuf, 16))
+    if n == 0 or n >= 16 then return false end
+    local t = tonumber(require('ffi').string(tickBuf, n))
+    if not t then return false end
+    -- GetTickCount wraps at 2^32 ms (49.7 days); age modulo that.
+    local age = (tonumber(c.GetTickCount()) - t) % 4294967296
+    return age < TEXT_INPUT_MAX_AGE_MS
+end
 function window.textInputActive()
-    local ok, active = pcall(function()
-        local c = kernel32()
-        if not c then
-            return ownTextInput()
-        end
-        local n = tonumber(c.GetEnvironmentVariableA(TEXT_INPUT_VAR, tickBuf, 16))
-        if n == 0 or n >= 16 then return false end
-        local t = tonumber(require('ffi').string(tickBuf, n))
-        if not t then return false end
-        -- GetTickCount wraps at 2^32 ms (49.7 days); age modulo that.
-        local age = (tonumber(c.GetTickCount()) - t) % 4294967296
-        return age < TEXT_INPUT_MAX_AGE_MS
-    end)
+    local ok, active = pcall(readTextInput)
     return not ok or active == true
 end
 

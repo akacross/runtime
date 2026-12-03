@@ -1,5 +1,5 @@
 -- Data-only, frame-buffered ordering for the central overlay renderer.
-local M = { _VERSION = '0.5.2' }
+local M = { _VERSION = '0.5.3' }
 local MOD = 4294967296
 local arity = {box = 6, boxBorder = 8, texture = 7, textureUV = 11, text = 5, line = 6, circle = 5}
 local function finite(n)
@@ -28,6 +28,25 @@ local function streamBefore(a, b)
     return a.owner < b.owner
 end
 
+-- Font specs are shared by every row that names the same face and never
+-- edited (the painter copies args before it writes a handle in): one table
+-- per (name, size, flags) instead of one per text row per packet.
+local fontSpecs, fontSpecCount = {}, 0
+local function fontSpec(name, size, flags)
+    local bySize = fontSpecs[name]
+    local byFlags = bySize and bySize[size]
+    local spec = byFlags and byFlags[flags]
+    if spec then return spec end
+    if fontSpecCount >= 256 then fontSpecs, fontSpecCount = {}, 0 end
+    bySize = fontSpecs[name]
+    if not bySize then bySize = {}; fontSpecs[name] = bySize end
+    byFlags = bySize[size]
+    if not byFlags then byFlags = {}; bySize[size] = byFlags end
+    spec = {name, size, flags}
+    byFlags[flags], fontSpecCount = spec, fontSpecCount + 1
+    return spec
+end
+
 -- A validated copy of command `c`, made once and handed to collect() as is: it
 -- carries its stream and position, and collect() fills in `priority`.
 local function row(c, index, owner, path, name, backend)
@@ -38,7 +57,7 @@ local function row(c, index, owner, path, name, backend)
         if j == 1 and c.op == 'text' then
             assert(type(v) == 'table' and type(v[1]) == 'string'
                 and finite(v[2]) and v[2] > 0 and finite(v[3]))
-            args[j] = {v[1], v[2], v[3]}
+            args[j] = fontSpec(v[1], v[2], v[3])
         elseif (j == 1 and (c.op == 'texture' or c.op == 'textureUV'))
             or (j == 2 and c.op == 'text') then
             assert(type(v) == 'string')
@@ -71,15 +90,47 @@ end
       arg   := number | '#' len '#' bytes | '@' len '@' name ',' size ',' flags
     align and tag are empty when absent; '@' is a font, one arg.
 ]]
+-- Lists sized up front (LuaJIT's table.new): a copy filled into an empty table
+-- grew it 1, 2, 4 ... and left each smaller array as garbage.
+local newTable do
+    local ok, fn = pcall(require, 'table.new')
+    newTable = ok and fn or function() return {} end
+end
 local src, pos, len = '', 1, 0
 local sub, find, byte = string.sub, string.find, string.byte
+-- A number read in place, with no substring (a changing coordinate made a
+-- new string per field per patch): an optional '-', digits and at most one
+-- '.', the form tostring() gives the values clients send. Exact: at most 15
+-- digits fit a double, and one correctly rounded division matches tonumber.
+-- nil for anything else (an op name, '1e-05', 'inf'): the caller falls back.
+local function number(s, i, j)
+    if byte(s, i) == 45 then
+        if i == j then return nil end
+        local n = number(s, i + 1, j)
+        return n and -n
+    end
+    if j - i > 14 then return nil end
+    local n, scale, dot, digits = 0, 1, false, 0
+    for k = i, j do
+        local c = byte(s, k)
+        if c >= 48 and c <= 57 then
+            n, digits = n * 10 + (c - 48), digits + 1
+            if dot then scale = scale * 10 end
+        elseif c == 46 and not dot then dot = true
+        else return nil end
+    end
+    if digits == 0 then return nil end
+    return n / scale
+end
+M._number = number
 local scratchFont = {}
 local function field()
     assert(pos <= len, 'truncated overlay packet')
     local c = byte(src, pos)
     if c == 35 or c == 64 then   -- '#' string, '@' font
         local e = assert(find(src, c == 35 and '#' or '@', pos + 1, true), 'bad overlay string')
-        local n = assert(tonumber(sub(src, pos + 1, e - 1)), 'bad overlay string')
+        local n = e > pos + 1 and number(src, pos + 1, e - 1)
+        if not n then n = assert(tonumber(sub(src, pos + 1, e - 1)), 'bad overlay string') end
         local v = sub(src, e + 1, e + n)
         assert(#v == n, 'truncated overlay packet')
         pos = e + n + 2
@@ -90,9 +141,12 @@ local function field()
         return font
     end
     local e = find(src, ',', pos, true) or len + 1
-    local v = sub(src, pos, e - 1)
+    local start = pos
     pos = e + 1
-    if v == '' then return nil end
+    if e == start then return nil end
+    local v = number(src, start, e - 1)
+    if v ~= nil then return v end
+    v = sub(src, start, e - 1)
     return tonumber(v) or v
 end
 local scratch = {args = {}}
@@ -169,7 +223,7 @@ function M.new()
         local flat = type(changes) == 'string'
         if not last or last.backend ~= backend or not (flat or type(changes) == 'table') then return false end
         local old = last.commands
-        local rows = {}
+        local rows = newTable(#old, 0)
         for i = 1, #old do rows[i] = old[i] end
         if flat then parse(changes) end
         local k = 1
@@ -221,6 +275,16 @@ function M.new()
     -- collect() returns the SAME table while every stream's packet and layer
     -- are unchanged, so the painter detects an unchanged frame by identity.
     local lastResult, lastPackets, lastLayers, lastCount = nil, {}, {}, -1
+    -- the /perf reasons, one string per kind and stream name (made once)
+    local reasons = {}
+    local function reason(kind, name)
+        local byName = reasons[kind]
+        if not byName then byName = {}; reasons[kind] = byName end
+        name = tostring(name)
+        local r = byName[name]
+        if not r then r = kind .. name; byName[name] = r end
+        return r
+    end
     -- the merge's cursor per stream: stream, base priority, ordered rows, next
     local heads, bases, lists, at = {}, {}, {}, {}
 
@@ -233,7 +297,7 @@ function M.new()
             if not live(s.owner, s.path) then
                 self.streams[key] = nil
                 same = false
-                why = why or ('stream gone ' .. tostring(s.name))
+                why = why or reason('stream gone ', s.name)
             else
                 for f in pairs(s.frames) do
                     if f ~= frame and f ~= previous then s.frames[f] = nil end
@@ -244,10 +308,10 @@ function M.new()
                     local layer = self.priorities[s.name] or packet.priority
                     if lastPackets[count] ~= packet then
                         same = false
-                        why = why or ('new packet ' .. tostring(s.name))
+                        why = why or reason('new packet ', s.name)
                     elseif lastLayers[count] ~= layer then
                         same = false
-                        why = why or ('layer ' .. tostring(s.name))
+                        why = why or reason('layer ', s.name)
                     end
                     lastPackets[count], lastLayers[count] = packet, layer
                 end
@@ -271,7 +335,9 @@ function M.new()
                 heads[k], bases[k], lists[k], at[k] = s, self.priorities[s.name] or packet.priority, packet.order, 1
             end
         end
-        local result, n = {}, 0
+        local total = 0
+        for j = 1, k do total = total + #lists[j] end
+        local result, n = newTable(total, 0), 0
         while true do
             local best, bestPriority
             for j = 1, k do

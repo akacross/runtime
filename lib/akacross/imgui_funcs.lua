@@ -1,5 +1,5 @@
 local imgui_funcs = {}
-imgui_funcs._VERSION = '0.2.8'
+imgui_funcs._VERSION = '0.2.9'
 imgui_funcs.__index = imgui_funcs
 
 local imgui = require("akacross.mimgui")
@@ -104,26 +104,29 @@ end
 
 local BLACK_OUTLINE = imgui.ImVec4(0, 0, 0, 1)
 local outlinePos = imgui.ImVec2(0, 0)
+local segmentPos = imgui.ImVec2(0, 0)
 
 -- The black 1px outline, always drawn (5 text draws per segment): every caller
 -- draws inside our own windows, so no game setting decides legibility.
 -- The segment is an ARGUMENT, never the format: igTextColored is C variadic,
 -- and the text is user- or server-supplied (a player named `100%s`).
+-- The cursor is read as two numbers (GetCursorPos made an ImVec2 per segment).
 local function drawTextSegment(str, color)
-    local pos = imgui.GetCursorPos()
-    outlinePos.x, outlinePos.y = pos.x + 1, pos.y
+    local px, py = imgui.GetCursorPosX(), imgui.GetCursorPosY()
+    outlinePos.x, outlinePos.y = px + 1, py
     imgui.SetCursorPos(outlinePos)
     imgui.TextColored(BLACK_OUTLINE, '%s', str)
-    outlinePos.x = pos.x - 1
+    outlinePos.x = px - 1
     imgui.SetCursorPos(outlinePos)
     imgui.TextColored(BLACK_OUTLINE, '%s', str)
-    outlinePos.x, outlinePos.y = pos.x, pos.y + 1
+    outlinePos.x, outlinePos.y = px, py + 1
     imgui.SetCursorPos(outlinePos)
     imgui.TextColored(BLACK_OUTLINE, '%s', str)
-    outlinePos.y = pos.y - 1
+    outlinePos.y = py - 1
     imgui.SetCursorPos(outlinePos)
     imgui.TextColored(BLACK_OUTLINE, '%s', str)
-    imgui.SetCursorPos(pos)
+    segmentPos.x, segmentPos.y = px, py
+    imgui.SetCursorPos(segmentPos)
     imgui.TextColored(color, '%s', str)
 end
 
@@ -131,10 +134,29 @@ end
 --               tail = string|nil, tailColor = ImVec4|false, visible = str }
 local textSegmentCache = {}
 local textSegmentCount = 0
+-- The generation before the current one: a full cache is set aside, not wiped,
+-- so strings still on screen are moved over instead of parsed again.
+local textSegmentOld = {}
+
+local function remember(text, cached)
+    -- Bounded: dynamic strings (countdowns) must not grow it forever.
+    if textSegmentCount >= 512 then
+        textSegmentOld = textSegmentCache
+        textSegmentCache = {}
+        textSegmentCount = 0
+    end
+    textSegmentCache[text] = cached
+    textSegmentCount = textSegmentCount + 1
+end
 
 local function parseColoredText(text)
     local cached = textSegmentCache[text]
     if cached then return cached end
+    cached = textSegmentOld[text]
+    if cached then
+        remember(text, cached)
+        return cached
+    end
 
     local norm = text:gsub('{(%x%x%x%x%x%x)}', '{%1FF}')
     local segments = {}
@@ -172,13 +194,7 @@ local function parseColoredText(text)
         visible = norm:gsub('{........}', '')   -- same rule as stripColorTokens
     }
 
-    -- Bounded: dynamic strings (countdowns) must not grow it forever.
-    if textSegmentCount >= 512 then
-        textSegmentCache = {}
-        textSegmentCount = 0
-    end
-    textSegmentCache[text] = cached
-    textSegmentCount = textSegmentCount + 1
+    remember(text, cached)
     return cached
 end
 

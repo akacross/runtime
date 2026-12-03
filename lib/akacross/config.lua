@@ -66,7 +66,7 @@
 ]]
 
 local config = {}
-config._VERSION = '0.5.1'
+config._VERSION = '0.5.2'
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -232,6 +232,37 @@ local function cdataKind(v)
     return 'num'
 end
 
+-- memcmp for the blob compare (the byte loop needed a pointer cast, a new
+-- cdata per blob per poll). false: not available, the loop is used.
+-- MoonLoader's lua51.dll carries its own C runtime, so ffi.C has no memcmp
+-- there and every poll took the byte loop (a cast per blob: autobind's 4.5,
+-- fastmap's 3.6 KB/s). ntdll's RtlCompareMemory (how many leading bytes
+-- match) answers the same question; it is asked as memcmp is, 0 = same.
+local memcmp = nil
+local function getMemcmp()
+    if memcmp == nil then
+        memcmp = false
+        if ffi then
+            pcall(ffi.cdef, 'int memcmp(const void *, const void *, size_t);')
+            local ok, fn = pcall(function() return ffi.C.memcmp end)
+            if ok and fn then
+                memcmp = fn
+            else
+                pcall(ffi.cdef, 'size_t RtlCompareMemory(const void *, const void *, size_t);')
+                local okLib, ntdll = pcall(ffi.load, 'ntdll')
+                local okFn, rcm = false, nil
+                if okLib then okFn, rcm = pcall(function() return ntdll.RtlCompareMemory end) end
+                if okFn and rcm then
+                    memcmp = function(a, b, n)
+                        return tonumber(rcm(a, b, n)) == n and 0 or 1
+                    end
+                end
+            end
+        end
+    end
+    return memcmp
+end
+
 -- Compare one value with its slot and update the slot; true when it changed.
 local function slotChanged(fp, i, key, v)
     local s = fp[i]
@@ -250,13 +281,20 @@ local function slotChanged(fp, i, key, v)
         end
         if s.kind == 'blob' then
             if not s.buf then return changed end
-            local n, p, b = s.size, ffi.cast('const uint8_t *', v), s.buf
-            if not changed then
-                for j = 0, n - 1 do
-                    if p[j] ~= b[j] then changed = true; break end
+            local n, b = s.size, s.buf
+            local cmp = getMemcmp()
+            if cmp then
+                if not changed and cmp(v, b, n) ~= 0 then changed = true end
+                if changed then ffi.copy(b, v, n) end
+            else
+                local p = ffi.cast('const uint8_t *', v)
+                if not changed then
+                    for j = 0, n - 1 do
+                        if p[j] ~= b[j] then changed = true; break end
+                    end
                 end
+                if changed then ffi.copy(b, p, n) end
             end
-            if changed then ffi.copy(b, p, n) end
         else
             local a = s.kind == 'ptr' and tonumber(ffi.cast('uintptr_t', v)) or tonumber(v)
             if a ~= s.v and not (a ~= a and s.v ~= s.v) then changed = true; s.v = a end

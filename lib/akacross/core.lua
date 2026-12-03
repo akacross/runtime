@@ -6,12 +6,13 @@
     Every script that loads it shares one copy: the DLL is never unloaded,
     and its hooks and state live there, not in any Lua state.
 ]]
-local M = { _VERSION = '0.1.0' }
+local M = { _VERSION = '0.1.1' }
 -- shipped with every mod that loads this module (test/manifest.lua)
 local SHIPS = {'akacross/core.dll'}
 
 M.DECLS = [[
 void* AkMerge(void* const* frames, int n, int* refused);
+uintptr_t AkMerge_addr(void* const* frames, int n, int* refused) __asm__("AkMerge");
 int AkCounted(const void* drawData);
 int AkFrame_Install(uintptr_t site, void* render, void* getCtx, void* setCtx, void* backend, void* context);
 void AkFrame_Clear(void);

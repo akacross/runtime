@@ -28,7 +28,7 @@
 -- the manifest generator reads SHIPS from the source, so the path is a literal.
 local SHIPS = { 'akacross/perf_host.lua' } -- luacheck: ignore
 
-local M = {_VERSION = '0.2.5'}
+local M = {_VERSION = '0.2.6'}
 local okProtocol, protocol = pcall(require, 'akacross.host_protocol')
 -- the host protocol these calls belong to (akacross.host_protocol)
 M.PROTOCOL = 1
@@ -56,7 +56,16 @@ local now do
     end
     if okFreq and perMs then
         local qpc = ffi.C.akacross_perf_qpc
-        now = function() qpc(box); return tonumber(box[0]) * perMs end
+        -- The count read as two 32-bit halves: tonumber(box[0]) boxed an
+        -- int64 cdata on every read, and every /perf row reads the clock
+        -- twice, so each row (and each parent of a nested one) was charged
+        -- for its own probe. Same value: exact below 2^53 like tonumber.
+        local half = ffi.abi('le') and ffi.cast('uint32_t*', box) or nil
+        if half then
+            now = function() qpc(box); return (half[0] + half[1] * 4294967296) * perMs end
+        else
+            now = function() qpc(box); return tonumber(box[0]) * perMs end
+        end
     else
         now = function() return os.clock() * 1000 end
     end

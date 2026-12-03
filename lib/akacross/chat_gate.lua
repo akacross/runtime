@@ -18,7 +18,7 @@ script_version('0.2.1')
 -- /perf (akacross.perf): first, so it sees this script's waits and handlers. Inert until /perf.
 do local ok, perf = pcall(require, 'akacross.perf'); if ok then perf.setup{env = getfenv(1)} end end
 -- Not 'work-in-pause': nothing here needs to run while paused.
-local _VERSION = '0.3.1'
+local _VERSION = '0.3.2'
 
 local core = require('akacross.chat_gate_core').new()
 local hookM = require('akacross.chat_hook')
@@ -127,12 +127,20 @@ end
 
 -- /chatgate: what the gate has seen, for checking it in game.
 -- The native gate's numbers and last miss, as chat_gate_core keeps them.
-local function nativeStats()
-    local out = ffi.new('uint32_t[5]')
+-- The out-buffers, made once: main() asks every second.
+local statBuf
+-- nativeStats(missOnly) -> stats (nil with missOnly), last miss or nil
+local function nativeStats(missOnly)
+    statBuf = statBuf or {out = ffi.new('uint32_t[5]'), mc = ffi.new('uint32_t[1]'), lc = ffi.new('uint32_t[1]'),
+        mt = ffi.new('char[256]'), lt = ffi.new('char[256]')}
+    local b = statBuf
+    local out = b.out
     native.lib.AkChat_Stats(out)
-    local st = {lines = out[0], marks = out[1], hidden = out[2], replaced = out[3], stale = out[4]}
-    local mc, lc = ffi.new('uint32_t[1]'), ffi.new('uint32_t[1]')
-    local mt, lt = ffi.new('char[256]'), ffi.new('char[256]')
+    local st = nil
+    if not missOnly then
+        st = {lines = out[0], marks = out[1], hidden = out[2], replaced = out[3], stale = out[4]}
+    end
+    local mc, lc, mt, lt = b.mc, b.lc, b.mt, b.lt
     local miss = nil
     if native.lib.AkChat_LastMiss(mc, mt, lc, lt, 256) == 1 then
         miss = {markColor = tonumber(mc[0]), markText = ffi.string(mt), lineColor = tonumber(lc[0]), lineText = ffi.string(lt)}
@@ -167,7 +175,7 @@ function main()
     -- the first mark that met another line, said once: the native hook cannot log
     while not reportedMiss do
         wait(1000)
-        local _, m = nativeStats()
+        local _, m = nativeStats(true)
         if m then
             reportedMiss = true
             log('info', 'a mark did not match its line: mark %s %q, line %s %q',

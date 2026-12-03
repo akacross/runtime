@@ -1,7 +1,7 @@
 -- Only numbers and strings cross MoonLoader's Lua states. SHIPS: the host
 -- this module import()s, read from the source by the manifest generator.
 local SHIPS = { 'akacross/overlay_host.lua' } -- luacheck: ignore
-local M = {_VERSION = '0.2.8'}
+local M = {_VERSION = '0.2.9'}
 local okProtocol, protocol = pcall(require, 'akacross.host_protocol')
 -- the host protocol these calls belong to (akacross.host_protocol)
 M.PROTOCOL = 1
@@ -425,20 +425,18 @@ function M.new(name, priority, env)
     --- raise number, or nil with an older host.
     function client:raise(stream)
         if not api or type(api.raise) ~= 'function' then return nil end
-        local ok, result = pcall(function()
-            return api.raise(owner.id, owner.path, stream)
-        end)
+        local ok, result = pcall(api.raise, owner.id, owner.path, stream)
         if not ok or type(result) ~= 'number' or result <= 0 then return nil end
         return result
     end
 
     --- Is another script's window on top at client point (x, y)? False without
     --- a host (delivering input is the safe failure).
+    -- (Asked by the mouse gate on every frame a pointer is up: the export is
+    -- called through pcall directly, with no closure per call.)
     function client:coveredAt(x, y)
         if not api or type(api.coveredAt) ~= 'function' then return false end
-        local ok, result = pcall(function()
-            return api.coveredAt(owner.id, owner.path, x, y)
-        end)
+        local ok, result = pcall(api.coveredAt, owner.id, owner.path, x, y)
         return ok and result == true
     end
 
@@ -447,9 +445,7 @@ function M.new(name, priority, env)
     -- this script.
     function client:toasts(corner, report)
         if not self:ready() or type(api.toasts) ~= 'function' then return nil end
-        local ok, result = pcall(function()
-            return api.toasts(owner.id, owner.path, corner, report)
-        end)
+        local ok, result = pcall(api.toasts, owner.id, owner.path, corner, report)
         if not ok then
             api, hostId = nil, nil
             retry = clock() + 2
@@ -469,9 +465,7 @@ function M.new(name, priority, env)
     --- nil (overlay_painter).
     function client:widths(stream)
         if not api or type(api.widths) ~= 'function' then return nil end
-        local ok, result = pcall(function()
-            return api.widths(owner.id, owner.path, stream)
-        end)
+        local ok, result = pcall(api.widths, owner.id, owner.path, stream)
         if not ok or type(result) ~= 'string' then return nil end
         local out = {}
         for tag, width in result:gmatch('([^:,]+):([^,]+)') do

@@ -66,7 +66,7 @@
 -- cursor.wanted() (the pointer is shown through this frame). Always until
 -- mimgui has initialized once. mimgui feeds input only to an active frame,
 -- so nothing queues while idle.
-local M = { _VERSION = '0.4.0' }
+local M = { _VERSION = '0.4.1' }
 
 M.MENU_FONT_PX = 14.0
 -- The longest mimgui SLEEP with a frame held: how late a held overlay can
@@ -189,17 +189,23 @@ function M.new(o)
     if type(o.titleBar) == 'function' then
         onTitleBar = o.titleBar
     elseif o.titleBar ~= false then
+        -- One options table and close callback per window, refreshed each
+        -- frame (a table and a closure per open window per frame before).
+        local titleOpts = setmetatable({}, {__mode = 'k'})
         onTitleBar = function(name, title)
             local e = app.windows and app.windows:get(name)
             if not e then return end
             local h = e.titlebarHeight and e.titlebarHeight[0]
-            o.style.titleBar{
-                title = title,
-                color = app.titlebarFill,
-                -- the drag zone's height too: one rectangle
-                scaledHeight = (h and h > 0) and h or nil,
-                onClose = function() e.open[0] = false end,
-            }
+            local t = titleOpts[e]
+            if not t then
+                t = {onClose = function() e.open[0] = false end}
+                titleOpts[e] = t
+            end
+            t.title = title
+            t.color = app.titlebarFill
+            -- the drag zone's height too: one rectangle
+            t.scaledHeight = (h and h > 0) and h or nil
+            o.style.titleBar(t)
         end
     end
     app.windows = o.window.new{screenRes = app.screenRes, mousePos = app.mousePos, onTitleBar = onTitleBar,

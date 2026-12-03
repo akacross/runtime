@@ -1,6 +1,18 @@
 {
     "entries": [
         {
+            "version": "1.4.3",
+            "date": "12/03/26",
+            "api": 2,
+            "supports": [
+                2
+            ],
+            "changes": [
+                "The HUD overlays, windows, text drawing and hotkeys build far less garbage each frame, so every mod on the runtime stutters less while the game cleans memory up. Nothing looks or behaves differently.",
+                "Map tiles are read into reused buffers by the background reader instead of new strings for each tile."
+            ]
+        },
+        {
             "version": "1.4.2",
             "date": "11/30/26",
             "api": 2,

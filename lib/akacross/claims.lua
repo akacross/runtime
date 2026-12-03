@@ -30,7 +30,7 @@
 ]]
 
 local claims = {}
-claims._VERSION = '0.3.1'
+claims._VERSION = '0.3.2'
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -110,6 +110,10 @@ local state = {
 local publish
 local currentEntry
 local entryMatches
+local ENTRY_LISTS = {'supersedes', 'claims'}
+-- Our entry (currentEntry), built again only when claim/release/setup change
+-- what it says (refresh compared a new one every 2 s). Never modified once built.
+local entryCache = nil
 
 local function toSet(list)
     local set = {}
@@ -137,6 +141,7 @@ end
 ]]
 function claims.setup(cfg)
     cfg = cfg or {}
+    entryCache = nil
 
     local scriptName = cfg.script or state.script
     if not scriptName then
@@ -194,7 +199,13 @@ function claims.setup(cfg)
     return claims
 end
 
-local function readRegistryFromDisk()
+-- The last registry text decoded for readRegistry() and what it decoded to:
+-- the 2-second refresh reads the file each time, but it seldom changes, and
+-- that table is only ever read. publish and shutdown modify theirs, so they
+-- always decode afresh.
+local cachedText, cachedRegistry = nil, nil
+
+local function readRegistryFromDisk(cacheable)
     if state.degraded then return {} end
     local file, openError = openRegistryFile(state.file, 'r')
     if not file then
@@ -208,16 +219,20 @@ local function readRegistryFromDisk()
     local content = file:read('*a')
     file:close()
     if not content or content:find('^%s*$') then return {} end
+    if cacheable and content == cachedText and cachedRegistry then return cachedRegistry end
 
     local ok, data = pcall(state.decode, content)
-    if ok and type(data) == 'table' then return data end
+    if ok and type(data) == 'table' then
+        if cacheable then cachedText, cachedRegistry = content, data end
+        return data
+    end
     degrade('registry could not be decoded: ' .. tostring(data))
     return {}
 end
 
 local function readRegistry()
     if state.registry then return state.registry end
-    state.registry = readRegistryFromDisk()
+    state.registry = readRegistryFromDisk(true)
     return state.registry
 end
 
@@ -262,18 +277,20 @@ local function sortedSet(set)
 end
 
 currentEntry = function()
-    return {
+    if entryCache then return entryCache end
+    entryCache = {
         priority = state.priority,
         supersedes = sortedSet(state.supersedes),
         claims = sortedSet(state.mine),
     }
+    return entryCache
 end
 
 entryMatches = function(entry, expected)
     if type(entry) ~= 'table' or tonumber(entry.priority) ~= expected.priority then
         return false
     end
-    for _, key in ipairs({'supersedes', 'claims'}) do
+    for _, key in ipairs(ENTRY_LISTS) do
         local actual, wanted = entry[key], expected[key]
         if type(actual) ~= 'table' or #actual ~= #wanted then return false end
         for i = 1, #wanted do
@@ -286,7 +303,9 @@ end
 --- refresh() -> claims. Re-read the registry and restore our row if it drifted.
 function claims.refresh()
     state.registry = nil
-    state.ownerCache = {}
+    -- cleared in place: a new table every 2 s for the same few names
+    local cache = state.ownerCache
+    for k in pairs(cache) do cache[k] = nil end
     if state.degraded or not state.script then return claims end
 
     local reg = readRegistry()
@@ -306,6 +325,7 @@ end
 -- claim(name, ...) -> claims. Declare that this script can own `name` (owns()
 -- says whether it does); republished at once.
 function claims.claim(name, ...)
+    entryCache = nil
     if type(name) == 'table' then
         for _, n in ipairs(name) do state.mine[n] = true end
     else
@@ -317,6 +337,7 @@ function claims.claim(name, ...)
 end
 
 function claims.release(name)
+    entryCache = nil
     state.mine[name] = nil
     claims.refresh()
     return claims
