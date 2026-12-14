@@ -6,7 +6,7 @@
     Every script that loads it shares one copy: the DLL is never unloaded,
     and its hooks and state live there, not in any Lua state.
 ]]
-local M = { _VERSION = '0.1.1' }
+local M = { _VERSION = '0.1.5' }
 -- shipped with every mod that loads this module (test/manifest.lua)
 local SHIPS = {'akacross/core.dll'}
 
@@ -14,10 +14,16 @@ M.DECLS = [[
 void* AkMerge(void* const* frames, int n, int* refused);
 uintptr_t AkMerge_addr(void* const* frames, int n, int* refused) __asm__("AkMerge");
 int AkCounted(const void* drawData);
+uintptr_t AkMerge192(void* const* frames, int n, int* refused, int countAt4);
+int AkRender(void* backend, const void* drawData);
+void AkRender_Reset(void);
+int AkRender_Stats(unsigned* drawn, unsigned* declined);
 int AkFrame_Install(uintptr_t site, void* render, void* getCtx, void* setCtx, void* backend, void* context);
 void AkFrame_Clear(void);
 void AkFrame_Uninstall(void);
 int AkFrame_Submit(void* const* frames, int n, int* refused);
+int AkFrame_Install192(uintptr_t site, void* render, void* getCtx, void* setCtx, void* context);
+int AkFrame_Submit192(void* const* frames, int n, int* refused, int countAt4);
 void AkFrame_Stats(unsigned* drawn, unsigned* held, int* installed);
 int AkChat_Install(uintptr_t base);
 const char* AkChat_Build(void);

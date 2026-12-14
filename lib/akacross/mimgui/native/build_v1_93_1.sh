@@ -52,6 +52,12 @@ luajit "$here/v1_93_1/package.lua" "$out" "$pkg"
 tr -d '\r' < "$imgui/backends/imgui_impl_win32.cpp" > "$out/imgui_impl_win32.cpp"
 patch -s "$out/imgui_impl_win32.cpp" < "$here/v1_93_1/mimgui_win32.patch"
 
+# Upstream's 1.93.1 DX9 backend, saving and restoring only the states it sets
+# with a state block recorded once per device instead of a D3DSBT_ALL block per
+# call (test_v1_93_1.sh checks it against upstream on a fake device).
+tr -d '\r' < "$imgui/backends/imgui_impl_dx9.cpp" > "$out/imgui_impl_dx9.cpp"
+patch -s "$out/imgui_impl_dx9.cpp" < "$here/v1_93_1/mimgui_dx9.patch"
+
 impl="$work/imgui-impl/dx9_win32"
 # 1.93 renamed ImDrawFlags_RoundCorners* to ImDrawFlags_Round*.
 sed 's/ImDrawFlags_RoundCorners/ImDrawFlags_Round/g' "$impl/mimgui_compat.cpp" > "$out/mimgui_compat.cpp"
@@ -61,7 +67,7 @@ i686-w64-mingw32-g++ -O2 -std=c++17 -shared -static -s -fno-threadsafe-statics -
     -o "$pkg/cimguidx9_v1_93_1.dll" \
     "$cimgui/cimgui.cpp" "$imgui/imgui.cpp" "$imgui/imgui_draw.cpp" "$imgui/imgui_demo.cpp" \
     "$imgui/imgui_widgets.cpp" "$imgui/imgui_tables.cpp" \
-    "$imgui/backends/imgui_impl_dx9.cpp" "$out/imgui_impl_win32.cpp" \
+    "$out/imgui_impl_dx9.cpp" "$out/imgui_impl_win32.cpp" \
     "$impl/mimgui_cursor.cpp" "$out/mimgui_compat.cpp" "$here/v1_93_1/exports.cpp" \
     "$here/v1_93_1/cimguidx9.def" -limm32 -ldwmapi -lgdi32 -Wl,--no-insert-timestamp
 

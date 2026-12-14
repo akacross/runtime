@@ -27,7 +27,7 @@
                    buffer cannot be had, it reads as before. Opt-in.
 ]]
 
-local M = { _VERSION = '0.3.3' }
+local M = { _VERSION = '0.4.0' }
 -- Logs through akacross.log when it loads, else print.
 local L do
     local ok, logM = pcall(require, 'akacross.log')
@@ -210,6 +210,27 @@ local inFlight = {}
 local ffiM do
     local ok, f = pcall(require, 'ffi')
     ffiM = ok and f or nil
+end
+
+--- UVs of cell `id` in a grid atlas, or nil when the id is not in it:
+--- `atlas_sizes = {{W, H}, ...}` (one per page; the grid is laid out on the
+--- first), `cell_size = {w, h}`, optional `padding` and `first_id`. Ids run
+--- across, then down, then onto the next page. Builds no table.
+function M.atlasRect(a, id)
+    local p = a.padding or 0
+    local cw, ch = a.cell_size[1], a.cell_size[2]
+    local first = a.atlas_sizes[1]
+    local cols = math.floor((first[1] + p) / (cw + p))
+    local per = cols * math.floor((first[2] + p) / (ch + p))
+    local rel = id - (a.first_id or 0)
+    if rel < 0 or per <= 0 then return nil end
+    local sizes = a.atlas_sizes[math.floor(rel / per) + 1]
+    if not sizes then return nil end
+    local idx = rel % per
+    local x = p + (idx % cols) * (cw + p)
+    local y = p + math.floor(idx / cols) * (ch + p)
+    local W, H = sizes[1], sizes[2]
+    return x / W, y / H, (x + cw) / W, (y + ch) / H
 end
 
 function M.new(opts)

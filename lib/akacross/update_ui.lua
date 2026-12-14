@@ -4,7 +4,7 @@
 
         updateUiM.attach(release, app)   -- the update window, in the mod's registry
         updateUiM.banner(release)        -- top of the menu: "X is available"
-        updateUiM.section(release)       -- the Interface tab's Updates section
+        updateUiM.tab(release)           -- the body of the mod's Updates tab
 
     The window: what the last check found and on which channel; Check again,
     Changes, Repository; installed, latest and stable versions, integrity, and
@@ -13,8 +13,11 @@
     release and a conflict-free plan; Reinstall fetches it again; an install
     AHEAD of its channel gets Downgrade behind "Allow downgrade". Text only:
     it reads the same whichever icon font a mod merges.
+
+    A mod pinned to an older runtime (akacross.deps' pin loader) says so in
+    its tab and in the window.
 ]]
-local M = { _VERSION = '0.2.1' }
+local M = { _VERSION = '0.3.0' }
 
 local imgui = require('akacross.mimgui')
 local style = require('akacross.style')
@@ -66,7 +69,7 @@ function M.open(r)
 end
 
 -- ---------------------------------------------------------------------------
--- The banner and the Interface section
+-- The banner and the Updates tab
 -- ---------------------------------------------------------------------------
 
 --- The top of a menu: what an offer stands for, until installed or dismissed.
@@ -99,8 +102,21 @@ function M.banner(r)
     if r.runtime then bannerFor(r.runtime) end
 end
 
---- The Interface tab's Updates section.
-function M.section(r)
+-- The runtime tag this mod's Lua state is pinned to, if any.
+local function pinnedTag()
+    local ok, deps = pcall(require, 'akacross.deps')
+    if not ok or type(deps) ~= 'table' or type(deps.pinnedRuntime) ~= 'function' then return nil end
+    return deps.pinnedRuntime()
+end
+
+local function pinTip(tag)
+    return ('The installed shared runtime no longer serves the libraries this release was built on,\n'
+        .. 'so this mod keeps its own copy of the ones that changed (lib\\akacross-pinned\\%s).\n'
+        .. 'Updating the mod moves it onto the installed runtime.'):format(tag)
+end
+
+--- The body of the mod's Updates tab.
+function M.tab(r)
     local u = ui(r)
     style.section('Updates')
     u.checkBuf[0] = r.state.checkForUpdates and true or false
@@ -124,13 +140,22 @@ function M.section(r)
     tip('What an update or a reinstall would download, the changelog and this install\'s integrity.')
     local rt = r.runtime
     if rt then
+        style.section('Shared runtime')
         imgui.TextDisabled('%s', ('%s %s - %s'):format(rt.label, rt.version, rt:statusText()))
         tip('The akacross libraries every akacross mod shares. They update on their own, once for every mod;\nCheck now looks for both.')
         imgui.SameLine()
         if imgui.SmallButton('Runtime window##updRt') then M.open(rt) end
         tip('What a runtime update would download, its changelog and its integrity.')
+        local tag = pinnedTag()
+        if tag then
+            imgui.TextColored(COL_WARN, '%s', ('%s runs on runtime %s until it updates.'):format(r.label, tag))
+            tip(pinTip(tag))
+        end
     end
 end
+
+--- The same, under the name mods used when it sat in the Interface tab.
+M.section = M.tab
 
 -- ---------------------------------------------------------------------------
 -- The window
@@ -367,6 +392,13 @@ local function drawWindow(r)
             or 'No release manifest matches this version, so there is nothing to check against.\nThat is what a working copy looks like.')
     end
     detail('Source', r:url('update.json'), 'Where the release information comes from. Every file URL is pinned to the release tag.')
+    local tag = r.runtime and pinnedTag()
+    if tag then
+        imgui.TextDisabled('%s', 'Runtime')
+        imgui.SameLine(scaleM.f(LABEL_W))
+        imgui.TextColored(COL_WARN, '%s', ('runs on %s until it updates'):format(tag))
+        tip(pinTip(tag))
+    end
 
     style.section('Files')
     local report = rows(r)

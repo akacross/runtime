@@ -1,6 +1,22 @@
 {
     "entries": [
         {
+            "version": "1.4.4",
+            "date": "12/05/26",
+            "api": 2,
+            "supports": [
+                2
+            ],
+            "changes": [
+                "Every mod's overlays are drawn in one pass, and the overlay saves and restores only the drawing state it changes, so the HUD overlays cost less each frame. Nothing looks different.",
+                "Each mod shows checking for updates on an Updates tab of its own, and that tab says when the mod runs on an older copy of the runtime it was built for until it updates.",
+                "A mod running on an older copy finds the runtime's DLLs and pictures in lib\\akacross, so a pinned mod starts even when those files changed.",
+                "Every mod can tell when you are AFK from the runtime: 90 seconds without moving, firing, typing or driving. autobind, wanted and vstorage each kept their own copy of that timer.",
+                "Finding a picture in a sheet of icons or skins is one shared lookup now, and it no longer makes garbage every time a skin or map icon is drawn. autobind and fastmap each had their own copy.",
+                "The Save, Reset to defaults and Close buttons under each mod's settings are one shared row. autobind, driving, vstorage, badge, fastmap, hitinformer, wanted and sensitivity each drew their own."
+            ]
+        },
+        {
             "version": "1.4.3",
             "date": "12/03/26",
             "api": 2,

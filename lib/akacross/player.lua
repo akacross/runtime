@@ -6,7 +6,7 @@
     every pointer read is guarded and returns zero rather than faulting.
 ]]
 
-local M = { _VERSION = '0.3.0' }
+local M = { _VERSION = '0.4.0' }
 
 -- SA-MP's player pool is [0, 1004). Validate before calling a native: -1 is
 -- truthy, and indexing the pool with it can fault.
@@ -157,6 +157,66 @@ function M.isSprinting() return sprint.active end
 
 --- How long a release is ignored before `isSprinting` flips back.
 function M.setSprintHold(seconds) sprint.hold = tonumber(seconds) or 0.8 end
+
+-- ---------------------------------------------------------------------------
+-- AFK
+-- ---------------------------------------------------------------------------
+-- AFK after AFK_TIMER seconds with no movement key, fire, open chat box or
+-- moving car. Activity counts at most every AFK_TIMEOUT seconds. Per Lua
+-- state: every mod that ticks it flips on the same second.
+M.AFK_TIMER   = 90.0
+M.AFK_TIMEOUT = 5.0
+
+-- game.keys player ids: left/right, forward/back, enter vehicle, sprint, fire,
+-- crouch, look behind, walk, jump.
+local AFK_KEYS = {0, 1, 15, 16, 17, 18, 19, 21, 14}
+
+local afk = {on = false, last = 0, sent = 0, started = false, clock = os.clock}
+
+local function afkActive(now)
+    afk.on = false
+    afk.last, afk.sent = now, now
+end
+
+--- Polls for activity; call it every tick (a frame or a few hundred ms). The
+--- first call only starts the timer. Returns isAfk().
+function M.afkTick()
+    local now = afk.clock()
+    if not afk.started then
+        afk.started = true
+        afkActive(now)
+        return false
+    end
+    if now - afk.last >= M.AFK_TIMER then
+        afk.last = now
+        afk.on = true
+        return true
+    end
+    if now - afk.sent <= M.AFK_TIMEOUT then return afk.on end
+
+    if sampIsChatInputActive() then afkActive(now) return false end
+    local ped = PLAYER_PED
+    if isCharInAnyCar(ped) and getCarSpeed(storeCarCharIsInNoSave(ped)) > 1.0 then
+        afkActive(now)
+        return false
+    end
+    local h = PLAYER_HANDLE
+    for i = 1, #AFK_KEYS do
+        if isButtonPressed(h, AFK_KEYS[i]) then afkActive(now) return false end
+    end
+    return afk.on
+end
+
+function M.isAfk() return afk.on end
+
+--- Counts as activity now, e.g. on WM_SETFOCUS: coming back is not idleness.
+function M.markActive() afkActive(afk.clock()) end
+
+--- Test seam: a fresh timer on `clockFn` (default os.clock).
+function M.resetAfk(clockFn)
+    afk.on, afk.last, afk.sent, afk.started = false, 0, 0, false
+    afk.clock = clockFn or os.clock
+end
 
 -- ---------------------------------------------------------------------------
 -- Facing

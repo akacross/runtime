@@ -30,7 +30,7 @@
     Most mods use the release flow below (M.release) instead.
 ]]
 
-local M = { _VERSION = '0.6.0' }
+local M = { _VERSION = '0.6.1' }
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -732,7 +732,7 @@ function Release:answer(content, announce)
         self.offered = content.version
         if self.o.entryless then
             if announce or not self.o.quietOffers then
-                self.say(('%s %s is available - Interface tab > Updates installs it.'):format(self.label, content.version))
+                self.say(('%s %s is available - the Updates tab installs it.'):format(self.label, content.version))
             end
             return
         end

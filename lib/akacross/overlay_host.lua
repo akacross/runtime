@@ -6,7 +6,7 @@ script_properties('work-in-pause')
 
 -- /perf (akacross.perf): first, so it sees this script's waits and handlers. Inert until /perf.
 do local ok, perf = pcall(require, 'akacross.perf'); if ok then perf.setup{env = getfenv(1)} end end
-local _VERSION = '0.10.2'
+local _VERSION = '0.10.4'
 local imgui = require('akacross.mimgui')
 local bit = require('bit')
 local ffi = require('ffi')
@@ -294,13 +294,22 @@ end
     The composite: every producer's last frame in layer order, drawn as ONE
     ImDrawData holding all their lists in paint order (1.72 draw lists are
     self-contained; one RenderForeign each cost a state capture, buffer
-    upload and setup per producer). Other ImGui versions, and frames that
-    disagree on the display, draw one by one.
+    upload and setup per producer). 1.92.8 and 1.93.1 lists are too: their
+    CmdLists is an ImVector, and each frame's Textures (its atlas pages, which
+    the backend creates or updates before drawing) go into one merged list.
+    Frames that disagree on the display draw one by one.
 ]]
-local MERGE = (imgui._IMGUI_VERSION or '1.72') == '1.72' and pcall(ffi.typeof, 'ImDrawData')
+local V172 = (imgui._IMGUI_VERSION or '1.72') == '1.72'
+local MERGE = pcall(ffi.typeof, 'ImDrawData') and (V172 or pcall(ffi.typeof, 'ImVector_ImTextureDataPtr'))
+local HAS_COUNT = MERGE and (V172 or ffi.offsetof('ImDrawData', 'CmdListsCount') ~= nil)
 local mergedBox = MERGE and ffi.new('ImDrawData[1]') or nil   -- RenderForeign takes a pointer
 local merged = mergedBox and mergedBox[0] or nil
 local mergedLists, mergedCap = nil, 0
+local texBox = (MERGE and not V172) and ffi.new('ImVector_ImTextureDataPtr[1]') or nil
+local texArr, texCap = nil, 0
+-- the lists of a frame, either layout
+local function listCount(d) if V172 then return d.CmdListsCount end return d.CmdLists.Size end
+local function listsOf(d) if V172 then return d.CmdLists end return d.CmdLists.Data end
 local order, orderN = {}, 0
 
 --[[
@@ -309,7 +318,9 @@ local order, orderN = {}, 0
     end of GTA's next frame instead of at Present: under every Present hook
     (SA-MP's dialogs, URP's ESC menu, open.mp's browser) and in screenshots,
     one frame late. Without the DLL (moondev, the host tests) the Lua merge
-    below does the same at Present. 1.72 frames only.
+    below does the same at Present. 1.72 frames go through AkMerge and
+    AkFrame_Submit, 1.92.8 and 1.93.1 frames through AkMerge192 and
+    AkFrame_Submit192.
 ]]
 local coreLib = nil   -- false: not available
 local function nativeCore()
@@ -331,7 +342,18 @@ local function frameReady()
     local t = type(imgui.ForeignTarget) == 'function' and imgui.ForeignTarget() or nil
     if not t then return false end
     local function p(a) return ffi.cast('void*', a) end
-    local r = lib.AkFrame_Install(0, p(t.render), p(t.getctx), p(t.setctx), p(t.d3dctx), p(t.hostctx))
+    local r
+    if V172 then
+        r = lib.AkFrame_Install(0, p(t.render), p(t.getctx), p(t.setctx), p(t.d3dctx), p(t.hostctx))
+    else
+        local ok, install = pcall(function() return lib.AkFrame_Install192 end)
+        if not ok or not install then
+            frameWanted = false
+            log('frame layer: lib/akacross/core.dll is too old for ImGui ' .. tostring(imgui._IMGUI_VERSION))
+            return false
+        end
+        r = install(0, p(t.render), p(t.getctx), p(t.setctx), p(t.hostctx))
+    end
     if r ~= 0 then frameWanted = false; log('frame layer: could not hook the end of the frame (' .. tonumber(r) .. ')'); return false end
     frameInstalled = true
     return true
@@ -378,11 +400,12 @@ local ownData = nil
 local MAX_LISTS, MAX_ITEMS = 4096, 4 * 1024 * 1024
 local refused = {}
 local function counted(d)
-    local n = d.CmdListsCount
-    if n < 0 or n > MAX_LISTS or (n > 0 and d.CmdLists == nil) then return nil end
+    local n = listCount(d)
+    local lists = listsOf(d)
+    if n < 0 or n > MAX_LISTS or (n > 0 and lists == nil) then return nil end
     local vtx, idx = 0, 0
     for j = 0, n - 1 do
-        local l = d.CmdLists[j]
+        local l = lists[j]
         if l == nil then return nil end
         local v, i = l.VtxBuffer.Size, l.IdxBuffer.Size
         if v < 0 or i < 0 or v > MAX_ITEMS or i > MAX_ITEMS then return nil end
@@ -400,10 +423,25 @@ local function refuse(id, why)
     end
 end
 
+-- Every ImGui backend draw, timed on its own row so /perf splits the composite
+-- into our Lua and the backend (ImGui_ImplDX9_RenderDrawData: texture updates,
+-- a D3DSBT_ALL state block, buffer locks and the draws). renderCalls: how many
+-- this present (one when merged).
+local perfR do
+    local ok, m = pcall(require, 'akacross.perf')
+    perfR = ok and type(m) == 'table' and m or nil
+end
+local renderTimed = perfR and perfR.timed or function(_, fn, ...) return fn(...) end
+local renderCalls = 0
+local function drawForeign(d)
+    renderCalls = renderCalls + 1
+    local ok, err = pcall(renderTimed, 'ui:overlay/render: backend', imgui.RenderForeign, d)
+    if not ok then log(err) end
+end
+
 local function renderOneByOne()
     if ownData ~= nil then
-        local ok, err = pcall(imgui.RenderForeign, ownData)
-        if not ok then log(err) end
+        drawForeign(ownData)
     end
     for i = 1, orderN do
         local id = order[i]
@@ -412,8 +450,7 @@ local function renderOneByOne()
             if MERGE and not counted(dataOf(f)) then
                 refuse(id, 'its lists disagree with its totals')
             else
-                local ok, err = pcall(imgui.RenderForeign, voidOf(f))
-                if not ok then log(err) end
+                drawForeign(voidOf(f))
             end
         end
     end
@@ -437,9 +474,49 @@ local function mergeNative(lib, n)
     if a ~= mergeAt then mergeAt, mergeVoid = a, ffi.cast(VOIDP, a) end
     return mergeVoid
 end
-local function paintNative()
-    local lib = nativeCore()
-    if not lib then return false end
+-- The merge drawn by core.dll's AkRender: ImGui 1.72's DX9 draw on our backend's
+-- buffers, without the D3DSBT_ALL state block ImGui_ImplDX9_RenderDrawData makes
+-- and applies on every call (that block copied and re-set the whole device each
+-- present: most of this row). A decline (0 a draw callback, -1 no backend,
+-- -2 the device neither records state blocks nor reports its states), an older
+-- core.dll without it, or a lost device: ImGui's own, as before. Each way is
+-- said once in akacross.log.
+local akRender, akRenderFor, akReset = nil, nil, nil
+local renderedNative = false   -- /perf: the last merge went through AkRender
+local renderSaid = {}
+local RENDER_WHY = {[0] = 'a draw callback', [-1] = 'no backend or draw data',
+    [-2] = 'the device neither records a state block nor reports its states'}
+local function sayOnce(key, text, level)
+    if renderSaid[key] then return end
+    renderSaid[key] = true
+    local say = hostLog and hostLog[level or 'warn']
+    if type(say) == 'function' then say('%s', text) else print('[overlays] ' .. text) end
+end
+local function drawMerged(lib, m)
+    if akRenderFor ~= lib then
+        local ok, fn = pcall(function() return lib.AkRender end)
+        akRender, akRenderFor = ok and fn or false, lib
+        local okR, reset = pcall(function() return lib.AkRender_Reset end)
+        akReset = okR and reset or nil
+        if not ok then sayOnce('missing', 'render: ImGui (core.dll has no AkRender: ' .. tostring(fn) .. ')') end
+    end
+    local r = akRender and type(imgui.GetRenderer) == 'function' and imgui.GetRenderer() or nil
+    local ctx = r and not r.lost and r.d3dcontext or nil
+    local answer = ctx ~= nil and akRender(ctx, m) or nil
+    renderedNative = answer ~= nil and answer > 0
+    if renderedNative then
+        sayOnce('native', 'render: core.dll AkRender', 'info')
+        return
+    end
+    if answer ~= nil then
+        sayOnce(answer, 'render: ImGui (AkRender declined: ' .. (RENDER_WHY[answer] or tostring(answer)) .. ')')
+    elseif akRender then
+        sayOnce('noctx', 'render: ImGui (no renderer context for AkRender)')
+    end
+    drawForeign(m)
+end
+-- ownData, then every current frame in paint order, for core.dll
+local function fillNative()
     local n = orderN + 1
     if n > nativeCap then
         nativeCap = math.max(n, nativeCap * 2, 16)
@@ -448,25 +525,72 @@ local function paintNative()
     end
     nativeFrames[0] = ownData ~= nil and ownData or nil
     for i = 1, orderN do nativeFrames[i] = voidOf(lastFrame[order[i]]) end
-    local queued = frameReady() and lib.AkFrame_Submit(nativeFrames, n, nativeRefused) >= 0
-    frameQueued = queued
-    if not queued then
-        local m = mergeNative(lib, n)
-        if m ~= nil then
-            local ok, err = pcall(imgui.RenderForeign, m)
-            if not ok then log(err) end
-        end
-    end
+    return n
+end
+-- core.dll's verdicts: 1 refused, 2 another display (drawn on its own)
+local function settleNative()
     for i = 0, orderN do
         local r = nativeRefused[i]
         if r == 1 then
             if i == 0 then ownData = nil; log('skipped our own frame: its lists disagree with its totals')
             else refuse(order[i], 'its lists disagree with its totals') end
         elseif r == 2 then
-            local ok, err = pcall(imgui.RenderForeign, nativeFrames[i])
-            if not ok then log(err) end
+            drawForeign(nativeFrames[i])
         end
     end
+end
+local function paintNative()
+    local lib = V172 and nativeCore()
+    if not lib then return false end
+    local n = fillNative()
+    local queued = frameReady() and lib.AkFrame_Submit(nativeFrames, n, nativeRefused) >= 0
+    frameQueued = queued
+    renderedNative = false
+    if not queued then
+        local m = mergeNative(lib, n)
+        if m ~= nil then drawMerged(lib, m) end
+    end
+    settleNative()
+    return true
+end
+
+--[[
+    1.92.8 and 1.93.1 frames merged by core.dll's AkMerge192: lists and
+    textures copied in C, the merged ImDrawData's address read as a number.
+    The Lua merge reads each list and texture pointer, and every pointer read
+    is a new cdata unless the trace sinks it. false: no DLL or an older one.
+    With the frame layer on, AkFrame_Submit192 queues them instead (an empty
+    submit stops the last copy); -2, a draw callback: drawn at Present.
+]]
+local merge192 = nil
+local COUNT_AT_4 = HAS_COUNT and 1 or 0   -- 1.92.8: the int after Valid is CmdListsCount
+local merge192At, merge192Void = nil, nil
+local function paint192()
+    if merge192 == nil then
+        merge192 = false
+        if MERGE and not V172 then
+            local ok, coreM = pcall(require, 'akacross.core')
+            local lib = ok and coreM.load() or nil
+            if lib then
+                local okF, fn = pcall(function() return lib.AkMerge192 end)
+                if okF then merge192 = fn end
+            end
+        end
+    end
+    if not merge192 then return false end
+    local framed = frameReady()
+    if orderN == 0 and ownData == nil and not framed then frameQueued = false; return true end
+    local n = fillNative()   -- may grow nativeFrames: before reading it
+    local queued = framed and coreLib.AkFrame_Submit192(nativeFrames, n, nativeRefused, COUNT_AT_4) >= 0
+    frameQueued = queued
+    if not queued then
+        local a = merge192(nativeFrames, n, nativeRefused, COUNT_AT_4)
+        if a ~= 0 then
+            if a ~= merge192At then merge192At, merge192Void = a, ffi.cast(VOIDP, a) end
+            drawForeign(merge192Void)
+        end
+    end
+    settleNative()
     return true
 end
 
@@ -483,15 +607,16 @@ local function paintForeign()
         end
     end
     if orderN > 1 then table.sort(order, byPaint) end
-    if paintNative() then return end
+    renderCalls = 0
+    if paintNative() or paint192() then return end
     if orderN == 0 and ownData == nil then return end
     if not merged or orderN + (ownData ~= nil and 1 or 0) == 1 then return renderOneByOne() end
 
-    local count, idx, vtx, first = 0, 0, 0, nil
+    local count, idx, vtx, first, texN = 0, 0, 0, nil, 0
     local skip = nil   -- [i] = true: refused below, left out of the merge
     for i = 0, orderN do
         local d = i == 0 and ownData or (i > 0 and dataOf(lastFrame[order[i]])) or nil
-        if d ~= nil and d.Valid and d.CmdListsCount > 0 then
+        if d ~= nil and d.Valid and listCount(d) > 0 then
             local v, x = counted(d)
             if not v then
                 skip = skip or {}
@@ -505,8 +630,12 @@ local function paintForeign()
                     return renderOneByOne()
                 end
                 -- the totals the renderer sizes its buffers by: what was counted
-                count, idx, vtx = count + d.CmdListsCount, idx + x, vtx + v
+                count, idx, vtx = count + listCount(d), idx + x, vtx + v
             end
+        end
+        -- the textures the copy below takes: every kept frame's, listless too
+        if texBox and d ~= nil and d.Valid and not (skip and skip[i]) and d.Textures ~= nil then
+            texN = texN + d.Textures.Size
         end
     end
     if count == 0 then return end
@@ -519,14 +648,39 @@ local function paintForeign()
         local f = i > 0 and lastFrame[order[i]] or nil
         local d = i == 0 and ownData or (f and dataOf(f)) or nil
         if d ~= nil and d.Valid and not (skip and skip[i]) then
-            for j = 0, d.CmdListsCount - 1 do mergedLists[n] = d.CmdLists[j]; n = n + 1 end
+            local lists = listsOf(d)
+            for j = 0, listCount(d) - 1 do mergedLists[n] = lists[j]; n = n + 1 end
         end
     end
-    merged.Valid, merged.CmdLists, merged.CmdListsCount = true, mergedLists, n
+    if V172 then
+        merged.Valid, merged.CmdLists, merged.CmdListsCount = true, mergedLists, n
+    else
+        merged.Valid = true
+        merged.CmdLists.Data, merged.CmdLists.Size, merged.CmdLists.Capacity = mergedLists, n, mergedCap
+        if HAS_COUNT then merged.CmdListsCount = n end
+        -- every frame's texture list, so the backend still creates and updates
+        -- each context's atlas pages before drawing
+        if texN > texCap then
+            texCap = math.max(texN, texCap * 2, 8)
+            texArr = ffi.new('ImTextureData*[?]', texCap)
+        end
+        local t = 0
+        for i = 0, orderN do
+            local f = i > 0 and lastFrame[order[i]] or nil
+            local d = i == 0 and ownData or (f and dataOf(f)) or nil
+            if d ~= nil and d.Valid and not (skip and skip[i]) and d.Textures ~= nil then
+                local tv = d.Textures
+                for k = 0, tv.Size - 1 do
+                    if t < texCap then texArr[t] = tv.Data[k]; t = t + 1 end
+                end
+            end
+        end
+        texBox[0].Data, texBox[0].Size, texBox[0].Capacity = texArr, t, texCap
+        merged.Textures = t > 0 and texBox or nil
+    end
     merged.TotalIdxCount, merged.TotalVtxCount = idx, vtx
     merged.DisplayPos, merged.DisplaySize, merged.FramebufferScale = first.DisplayPos, first.DisplaySize, first.FramebufferScale
-    local ok, err = pcall(imgui.RenderForeign, mergedBox)
-    if not ok then log(err) end
+    drawForeign(mergedBox)
 end
 
 -- Passive renderer: never claim mouse, keyboard, cursor, or player controls.
@@ -658,10 +812,24 @@ subscription.OnHold = function() pending = nil end
 -- streams. A lost or reset device released every script's ImGui textures,
 -- which stored draw data still points at: forget them all (painting one
 -- crashed d3d9.dll on alt-tab).
-local function forgetFrames() lastFrame = {}; ownData = nil; frameClear() end
+local function forgetFrames()
+    lastFrame = {}; ownData = nil; frameClear()
+    -- AkRender's state block holds what it captured: let it go before Reset
+    if akReset then akReset() end
+end
 addEventHandler('onD3DDeviceLost', forgetFrames)
 addEventHandler('onD3DDeviceReset', forgetFrames)
 
+local callsRows = {}
+local function callsRow(n)
+    local key = callsRows[n]
+    if not key then
+        key = n == 1 and 'ui:overlay/changed render: 1 call (merged)'
+            or ('ui:overlay/changed render: %d calls'):format(n)
+        callsRows[n] = key
+    end
+    return key
+end
 addEventHandler('onD3DPresent', function()
     if stopped then return end
     local ok, err = pcall(timed, 'ui:overlay/composite', paintForeign)
@@ -670,6 +838,12 @@ addEventHandler('onD3DPresent', function()
     if perfOk and perfM.on then
         local t0, m0 = perfM.begin()
         perfM.finish(frameQueued and 'ui:overlay/changed frame layer on' or 'ui:overlay/changed frame layer off', t0, m0, true)
+        if not frameQueued then
+            t0, m0 = perfM.begin()
+            perfM.finish(renderedNative and 'ui:overlay/changed render: core.dll' or 'ui:overlay/changed render: imgui', t0, m0, true)
+            t0, m0 = perfM.begin()
+            perfM.finish(callsRow(renderCalls), t0, m0, true)
+        end
     end
 end)
 

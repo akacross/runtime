@@ -4,7 +4,7 @@
     with the UI factor); fractions (alignment, alpha) stay as they are.
 ]]
 
-local M = { _VERSION = '0.10.5' }
+local M = { _VERSION = '0.11.0' }
 
 local imgui = require('akacross.mimgui')
 local scaleM = require('akacross.scale')
@@ -542,6 +542,27 @@ end
 
 function M.endLabelled()
     imgui.PopItemWidth()
+end
+
+-- footer{save, reset, close, extra, resetLabel}: a settings window's Save /
+-- Reset to defaults / Close row under a separator. Draw it outside every child
+-- so it cannot scroll away. `extra` draws more buttons after Save; `resetLabel`
+-- shortens the Reset caption for a crowded row. Build it once and call the
+-- result each frame; `close` is a function because a config reset can replace
+-- the window's open flag.
+function M.footer(o)
+    local save, reset, close, extra = o.save, o.reset, o.close, o.extra
+    assert(save and reset and close, 'akacross.style.footer: save, reset and close are required')
+    local resetLabel = o.resetLabel or 'Reset to defaults'
+    return function()
+        imgui.Separator()
+        if imgui.Button('Save') then save() end
+        if extra then imgui.SameLine(); extra() end
+        imgui.SameLine()
+        if imgui.Button(resetLabel) then reset() end
+        imgui.SameLine()
+        if imgui.Button('Close') then close() end
+    end
 end
 
 --- Checkbox whose caption carries its own state ("Enable On" / "Enable Off"),

@@ -69,7 +69,7 @@
     "build": "native/build_v1_93_1.sh: i686-w64-mingw32-g++, static, UCRT and system DLLs only; d3dx9 is looked up at run time. IM_ASSERT logs each failing site once to logs\\mimgui_1931_asserts.log instead of aborting (xrlmdev's MSVC Release builds compile asserts out). Byte-reproducible from the pinned sources.",
     "files_sha256": {
       "cdefs.lua": "dfb786be8af0cd9818166d6abd5112ba065e30393196d997a830beedab0fa4ec",
-      "cimguidx9_v1_93_1.dll": "3bdb3b6ecd76528f265d29caf12bd242840d69e8b04bdb1a010ed711ef1e79bb",
+      "cimguidx9_v1_93_1.dll": "0966b5018dc83d54f2d2afe7b3dc7b50cf7aaf098ab530e7b429196bb44f330f",
       "dx9.lua": "0a5f20a2092d99da0c625c7bb288e7e48c7a68be39404cc4b3af1c3b2ce94a51",
       "imgui.lua": "a2044a3b04f679f5426bc790fe0a34044bb03f249126c2fa6091fbe0e1bcc112",
       "init.lua": "45d0c13d1bf9a4de24a88107bfac42238653246e8f4a4e2a253898b9cb49abaa",
@@ -77,6 +77,7 @@
       "win32.lua": "90a3e731b1df60d2022c6935631553b2424aa28ae45b84797c62d5119df95bee"
     },
     "local_changes": [
+      "native/v1_93_1/mimgui_dx9.patch (round 8e): upstream's DX9 backend saves and restores only the states it sets, with a state block recorded once per device, instead of a D3DSBT_ALL block per RenderDrawData; D3DSBT_ALL still for frames with a foreign draw callback or a device that will not record one; released in InvalidateDeviceObjects. native/test_v1_93_1.sh compares it with upstream on a fake device.",
       "The 1.92.8 package's: versioned module, DLL and configuration paths; Lua-state guard; _IMGUI_VERSION; canonical struct tags; DeferPresent/RenderForeign/OnUpdate/OnWindowMessage/CanHold/Idle/Sleep (init.lua and dx9.lua carried over).",
       "cdefs.lua: ImDrawFlags_RoundCorners* and ImDrawListFlags_* redirect enums restored (upstream hides them behind IMGUI_DISABLE_OBSOLETE_FUNCTIONS); ImSmallStack_ size field typed ImU16; ImGuiBoxSelectState.KeyMods declared as a plain int (the DLL lays the bitfield out MS-style); ImGuiSettingsHandler.CleanupFn restored (missed by the generator). lib/akacross/test/mimgui_layout_test.sh checks every size and offset.",
       "imgui.lua: the ImSmallStack_ template metatype removed; class blocks and default-argument lines sorted so the output is deterministic.",

@@ -498,7 +498,7 @@ local function ImGuiEnumRemap(prefix, remap)
 end
 
 --- API ---
-mimgui._VERSION = '1.93.1.0'
+mimgui._VERSION = '1.93.1.1'
 mimgui._IMGUI_VERSION = '1.93.1'
 mimgui.DisableInput = false
 -- Counts updater ticks: what one tick worked out holds until the next
@@ -727,8 +727,23 @@ function mimgui.SwitchContext()
     return renderer:SwitchContext()
 end
 
--- ForeignTarget(): nil. core.dll copies and draws 1.72 frames only.
-function mimgui.ForeignTarget() return nil end
+--[[
+    ForeignTarget() -> what core.dll's frame layer needs to draw this build's
+    draw data (AkFrame_Install192): render (ImGui_ImplDX9_RenderDrawData, which
+    draws with the current context's backend), getctx / setctx
+    (ig[GS]etCurrentContext) and hostctx. nil before init and while lost.
+]]
+function mimgui.ForeignTarget()
+    if not renderer or renderer.lost then return nil end
+    local lib = imgui.lib
+    local function at(p) return tonumber(ffi.cast('uintptr_t', p)) end
+    return {
+        render = at(lib.ImGui_ImplDX9_RenderDrawData),
+        getctx = at(lib.igGetCurrentContext),
+        setctx = at(lib.igSetCurrentContext),
+        hostctx = at(renderer.context),
+    }
+end
 
 function mimgui.CreateTextureFromFile(path)
     return renderer:CreateTextureFromFile(path)

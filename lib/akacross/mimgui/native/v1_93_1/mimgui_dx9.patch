@@ -1,0 +1,153 @@
+--- a/imgui_impl_dx9.cpp
++++ b/imgui_impl_dx9.cpp
+@@ -65,6 +65,11 @@
+     int                         VertexBufferSize;
+     int                         IndexBufferSize;
+     bool                        HasRgbaSupport;
++    // mimgui: RenderDrawData saves and restores only the states it sets, with a
++    // state block recorded once per device (see ImGui_ImplDX9_RecordedStateBlock)
++    IDirect3DStateBlock9*       pStateBlock;
++    LPDIRECT3DDEVICE9           pStateBlockDevice;
++    bool                        StateBlockFailed;
+ 
+     ImGui_ImplDX9_Data()        { memset((void*)this, 0, sizeof(*this)); VertexBufferSize = 5000; IndexBufferSize = 10000; }
+ };
+@@ -165,11 +170,66 @@
+     }
+ }
+ 
++// mimgui: the states RenderDrawData and SetupRenderState set, recorded once per
++// device instead of a D3DSBT_ALL block made, captured, applied and released on
++// every call (a copy and re-set of the whole device, every present). Recorded
++// with null buffers, shaders and texture, so the block references nothing
++// until its first Capture; InvalidateDeviceObjects releases it (before Reset).
++// nullptr: the device would not record one; the caller uses D3DSBT_ALL.
++static IDirect3DStateBlock9* ImGui_ImplDX9_RecordedStateBlock(ImDrawData* draw_data)
++{
++    ImGui_ImplDX9_Data* bd = ImGui_ImplDX9_GetBackendData();
++    LPDIRECT3DDEVICE9 device = bd->pd3dDevice;
++    if (bd->pStateBlockDevice != device)
++    {
++        if (bd->pStateBlock) { bd->pStateBlock->Release(); bd->pStateBlock = nullptr; }
++        bd->pStateBlockDevice = device;
++        bd->StateBlockFailed = false;
++    }
++    if (bd->pStateBlock || bd->StateBlockFailed)
++        return bd->pStateBlock;
++    if (device->BeginStateBlock() < 0)
++    {
++        bd->StateBlockFailed = true;
++        return nullptr;
++    }
++    device->SetStreamSource(0, nullptr, 0, sizeof(CUSTOMVERTEX));
++    device->SetIndices(nullptr);
++    device->SetFVF(D3DFVF_CUSTOMVERTEX);
++    device->SetTexture(0, nullptr);
++    const RECT r = { 0, 0, 1, 1 };
++    device->SetScissorRect(&r);
++    ImGui_ImplDX9_SetupRenderState(draw_data);   // viewport, shaders, render/stage/sampler states, transforms
++    IDirect3DStateBlock9* state_block = nullptr;
++    if (device->EndStateBlock(&state_block) < 0 || state_block == nullptr)
++    {
++        if (state_block) state_block->Release();
++        bd->StateBlockFailed = true;
++        return nullptr;
++    }
++    bd->pStateBlock = state_block;
++    return state_block;
++}
++
+ // Draw callbacks
+ static void ImGui_ImplDX9_DrawCallback_ResetRenderState(const ImDrawList*, const ImDrawCmd*)    {} // Intentionally empty. Used as an identifier for rendering loop to call its code. Simpler to implement this way.
+ static void ImGui_ImplDX9_DrawCallback_SetSamplerLinear(const ImDrawList*, const ImDrawCmd*)    { ImGui_ImplDX9_Data* bd = ImGui_ImplDX9_GetBackendData(); bd->pd3dDevice->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR); bd->pd3dDevice->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR); }
+ static void ImGui_ImplDX9_DrawCallback_SetSamplerNearest(const ImDrawList*, const ImDrawCmd*)   { ImGui_ImplDX9_Data* bd = ImGui_ImplDX9_GetBackendData(); bd->pd3dDevice->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT); bd->pd3dDevice->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT); }
+ 
++// mimgui: a user callback other than the backend's own three may change any
++// state: such a frame is saved and restored whole, as upstream does.
++static bool ImGui_ImplDX9_HasForeignCallback(ImDrawData* draw_data)
++{
++    for (const ImDrawList* draw_list : draw_data->CmdLists)
++        for (const ImDrawCmd& cmd : draw_list->CmdBuffer)
++            if (cmd.UserCallback != nullptr
++                && cmd.UserCallback != ImGui_ImplDX9_DrawCallback_ResetRenderState
++                && cmd.UserCallback != ImGui_ImplDX9_DrawCallback_SetSamplerLinear
++                && cmd.UserCallback != ImGui_ImplDX9_DrawCallback_SetSamplerNearest)
++                return true;
++    return false;
++}
++
+ // Render function.
+ void ImGui_ImplDX9_RenderDrawData(ImDrawData* draw_data)
+ {
+@@ -204,13 +264,27 @@
+     }
+ 
+     // Backup the DX9 state
+-    IDirect3DStateBlock9* state_block = nullptr;
+-    if (device->CreateStateBlock(D3DSBT_ALL, &state_block) < 0)
+-        return;
+-    if (state_block->Capture() < 0)
++    // mimgui: only the states set below (a block recorded once, captured here),
++    // unless a foreign callback could touch others or the device will not record
++    // or capture one: then the whole device, as upstream.
++    IDirect3DStateBlock9* state_block = ImGui_ImplDX9_HasForeignCallback(draw_data) ? nullptr : ImGui_ImplDX9_RecordedStateBlock(draw_data);
++    if (state_block != nullptr && state_block->Capture() < 0)
++    {
++        bd->pStateBlock->Release();
++        bd->pStateBlock = nullptr;
++        bd->StateBlockFailed = true;
++        state_block = nullptr;
++    }
++    const bool own_block = (state_block == nullptr);
++    if (own_block)
+     {
+-        state_block->Release();
+-        return;
++        if (device->CreateStateBlock(D3DSBT_ALL, &state_block) < 0)
++            return;
++        if (state_block->Capture() < 0)
++        {
++            state_block->Release();
++            return;
++        }
+     }
+ 
+     // Backup the DX9 transform (DX9 documentation suggests that it is included in the StateBlock but it doesn't appear to)
+@@ -224,13 +298,13 @@
+     ImDrawIdx* idx_dst;
+     if (bd->pVB->Lock(0, (UINT)(draw_data->TotalVtxCount * sizeof(CUSTOMVERTEX)), (void**)&vtx_dst, D3DLOCK_DISCARD) < 0)
+     {
+-        state_block->Release();
++        if (own_block) state_block->Release();
+         return;
+     }
+     if (bd->pIB->Lock(0, (UINT)(draw_data->TotalIdxCount * sizeof(ImDrawIdx)), (void**)&idx_dst, D3DLOCK_DISCARD) < 0)
+     {
+         bd->pVB->Unlock();
+-        state_block->Release();
++        if (own_block) state_block->Release();
+         return;
+     }
+ 
+@@ -312,7 +386,8 @@
+ 
+     // Restore the DX9 state
+     state_block->Apply();
+-    state_block->Release();
++    if (own_block)
++        state_block->Release();
+ }
+ 
+ static bool ImGui_ImplDX9_CheckFormatSupport(LPDIRECT3DDEVICE9 pDevice, D3DFORMAT format)
+@@ -436,6 +511,11 @@
+         }
+     if (bd->pVB) { bd->pVB->Release(); bd->pVB = nullptr; }
+     if (bd->pIB) { bd->pIB->Release(); bd->pIB = nullptr; }
++    // mimgui: the recorded block holds what it last captured (the game's
++    // buffers, shaders, texture): let go before the device is reset
++    if (bd->pStateBlock) { bd->pStateBlock->Release(); bd->pStateBlock = nullptr; }
++    bd->pStateBlockDevice = nullptr;
++    bd->StateBlockFailed = false;
+ }
+ 
+ void ImGui_ImplDX9_NewFrame()

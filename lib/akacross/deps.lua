@@ -22,7 +22,7 @@
 ]]
 
 local deps = {}
-deps._VERSION = '0.13.0'
+deps._VERSION = '0.13.1'
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -804,7 +804,7 @@ function deps.pinPlan(m, opts)
     if type(tag) ~= 'string' or not tag:find('^[%w%.%-]+$') then return nil end
     local hashOf = opts.hashOf or function(p) return deps.fileHash(p) end
     local dir = libDir .. deps.PIN_DIR .. '\\' .. tag .. '\\'
-    local plan = {tag = tag, dir = dir, pinned = {}, fetch = {}}
+    local plan = {tag = tag, dir = dir, libDir = libDir, pinned = {}, fetch = {}}
     for rel, f in pairs(m.files or {}) do
         if rel:sub(1, 9) == 'akacross/' and rel:find('%.lua$') and rel ~= 'akacross/deps.lua'
             and type(f) == 'table' and f.sha256 then
@@ -821,15 +821,23 @@ function deps.pinPlan(m, opts)
 end
 
 --- installPin(plan) - serve plan.pinned from plan.dir in this Lua state, ahead of lib\.
+--- A pinned chunk is named as its stock file, so a module that finds its DLL
+--- or atlas from its own source path looks in lib\akacross, not the pin.
 function deps.installPin(plan)
     local dir, pinned = plan.dir, plan.pinned
+    local libDir = plan.libDir or dir:gsub('[^\\/]+[\\/][^\\/]+[\\/]$', '')
+    local compile = loadstring or load
     local function loader(name)
         if type(name) ~= 'string' or not name:find('^akacross%.') then return nil end
         local base = name:gsub('%.', '/')
         for _, rel in ipairs({base .. '.lua', base .. '/init.lua'}) do
             if pinned[rel] then
-                local chunk, err = loadfile(dir .. rel:gsub('/', '\\'))
-                if not chunk then return '\n\t' .. tostring(err) end
+                local native = rel:gsub('/', '\\')
+                local f, err = io.open(dir .. native, 'rb')
+                if not f then return '\n\t' .. tostring(err) end
+                local text = f:read('*a'); f:close()
+                local chunk, perr = compile(text, '@' .. libDir .. native)
+                if not chunk then return '\n\t' .. tostring(perr) end
                 return chunk
             end
         end
