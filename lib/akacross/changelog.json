@@ -1,6 +1,17 @@
 {
     "entries": [
         {
+            "version": "1.4.5",
+            "date": "12/18/26",
+            "api": 2,
+            "supports": [
+                2
+            ],
+            "changes": [
+                "Mods on the runtime now check in with the update server once per game session, sending the SA-MP name and a hardware ID (a hash of the PC, never the raw values), so alt accounts on the same PC can be found and banned machines refused."
+            ]
+        },
+        {
             "version": "1.4.4",
             "date": "12/05/26",
             "api": 2,

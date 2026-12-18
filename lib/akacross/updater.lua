@@ -30,7 +30,7 @@
     Most mods use the release flow below (M.release) instead.
 ]]
 
-local M = { _VERSION = '0.6.1' }
+local M = { _VERSION = '0.6.2' }
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -1058,6 +1058,14 @@ end
 -- and this version's changes (UPD-3); otherwise the startup check if the
 -- player turned it on (UPD-2, off by default).
 function Release:start()
+    -- Hardware ID + SA-MP name check-in with the update server, once per mod
+    -- per game session (akacross.hwid). Never blocks and never fails the mod.
+    if self.o.checkin ~= false then
+        pcall(function()
+            local hwid = require("akacross.hwid")
+            if type(hwid) == "table" and type(hwid.checkin) == "function" then hwid.checkin(self.mod, self.version) end
+        end)
+    end
     -- First write of config/<mod>/update.json: carry the mod's old update
     -- state over once.
     if self.o.legacy and self.cfg and self.cfg.outcome and self.cfg:outcome('update') == 'fresh' then
