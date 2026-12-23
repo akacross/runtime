@@ -1264,9 +1264,11 @@ local function serialize(v, indent)
 end
 deps.serialize = serialize
 
-function deps.writeManifest(path, m)
-    return writeAll(path, '-- Generated release manifest. See lib/akacross/deps.lua (TIER 2).\nreturn ' .. serialize(m) .. '\n')
+function deps.manifestText(m)
+    return '-- Generated release manifest. See lib/akacross/deps.lua (TIER 2).\nreturn ' .. serialize(m) .. '\n'
 end
+
+function deps.writeManifest(path, m) return writeAll(path, deps.manifestText(m)) end
 
 --- Every installed mod's manifest: lib/<mod>/manifest.lua whose entry script
 --- still exists. `except` skips one mod (the one an update is replacing).

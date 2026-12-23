@@ -12,9 +12,16 @@
 --                       on (default: this repository)
 --   --out FILE          default <root>/lib64/<mod>/manifest.lua
 --   --update-json FILE  default <root>/update64.json
---   --lastversion V     the oldest version that still works (default: the one
---                       in the update64.json being replaced)
+--   --lastversion V     the version this one replaces (default: the one in the
+--                       update64.json being replaced)
 --   --check             check only, write nothing
+--   --verify            write nothing; exit 1 unless the two files already there
+--                       are what this would write (publish.py runs it on a tag)
+--
+--     luajit tools/manifest64.lua --built-in
+--
+-- prints the libraries ReSAMP brings itself, one per line (release.py leaves
+-- them out of the 64-bit zip).
 --
 -- WHAT CHANGES
 --   * arch = 'x64';
@@ -29,6 +36,20 @@
 --   runtime that does not know about the 64-bit game; a DLL that is not x64.
 io.stdout:setvbuf('line')
 
+-- ReSAMP's MoonLoader brings these itself (resource/moonloader/lib, or built in).
+local BUILT_IN = {}
+for name in ([[mimgui samp sampapi SFlua RakLua socket ssl lanes iconv mime ltn12 encoding inicfg memory
+               moonloader sampfuncs vector3d vkeys windows lfs cjson game signature_scanner]]):gmatch('%S+') do
+    BUILT_IN[name] = true
+end
+if ... == '--built-in' then
+    local names = {}
+    for name in pairs(BUILT_IN) do names[#names + 1] = name end
+    table.sort(names)
+    print(table.concat(names, '\n'))
+    os.exit(0)
+end
+
 local here = debug.getinfo(1, 'S').source:sub(2):match('(.*[/\\])') or './'
 package.path = here .. '../lib/akacross/?.lua;' .. here .. '../lib/?.lua;' .. package.path
 local deps = require('akacross.deps')
@@ -39,13 +60,13 @@ do
     local args, i = {select(2, ...)}, 1
     while i <= #args do
         local name = args[i]:match('^%-%-(.+)$')
-        if name == 'check' then opt.check = true; i = i + 1
+        if name == 'check' or name == 'verify' then opt[name] = true; i = i + 1
         elseif name and args[i + 1] then opt[name:gsub('%-', '_')] = args[i + 1]; i = i + 2
         else mod = nil; break end
     end
 end
 if not mod or mod:sub(1, 1) == '-' or not opt.root then
-    print('usage: luajit tools/manifest64.lua <mod> --root DIR [--runtime-root DIR] [--out FILE] [--update-json FILE] [--lastversion V] [--check]')
+    print('usage: luajit tools/manifest64.lua <mod> --root DIR [--runtime-root DIR] [--out FILE] [--update-json FILE] [--lastversion V] [--check | --verify]')
     os.exit(2)
 end
 local ROOT = opt.root:gsub('/$', '') .. '/'
@@ -58,13 +79,6 @@ local function read(path)
 end
 local problems = {}
 local function problem(fmt, ...) problems[#problems + 1] = fmt:format(...) end
-
--- ReSAMP's MoonLoader brings these itself (resource/moonloader/lib, or built in).
-local BUILT_IN = {}
-for name in ([[mimgui samp sampapi SFlua RakLua socket ssl lanes iconv mime ltn12 encoding inicfg memory
-               moonloader sampfuncs vector3d vkeys windows lfs cjson game signature_scanner]]):gmatch('%S+') do
-    BUILT_IN[name] = true
-end
 
 -- The runtime's 64-bit files: lib64/ without the sources in lib64/native.
 local function runtimeFiles64()
@@ -132,7 +146,9 @@ for rel, f in pairs(m.files) do
 end
 if runtimeBase then
     for _, rel in ipairs(runtimeFiles64()) do
-        if not out.files[rel] then put64(rel, RUNTIME_ROOT .. 'lib64/' .. rel, runtimeBase .. 'lib64/' .. rel, '') end
+        -- a mimgui build comes whole or not at all: most of its Lua is in lib/
+        local build = rel:match('^akacross/mimgui/v[%d_]+/')
+        if not out.files[rel] and (not build or out.files[build .. 'init.lua']) then put64(rel, RUNTIME_ROOT .. 'lib64/' .. rel, runtimeBase .. 'lib64/' .. rel, '') end
     end
 end
 
@@ -201,15 +217,27 @@ end
 local outPath = opt.out or (ROOT .. 'lib64/' .. mod .. '/manifest.lua')
 local jsonPath = opt.update_json or (ROOT .. 'update64.json')
 local before = read(jsonPath) or ''
-local previous, last = before:match('"version"%s*:%s*"([^"]+)"'), before:match('"lastversion"%s*:%s*"([^"]+)"')
-before = before:match('^(.-)"modules"') or before
-previous = before:match('"version"%s*:%s*"([^"]+)"') or previous
+-- a top-level string of that file: the only ones four spaces in
+local function header(key) return before:match('\n    "' .. key .. '": "([^"]+)"') end
+if opt.verify then
+    local wrong = {}
+    if read(outPath) ~= deps.manifestText(out) then wrong[#wrong + 1] = outPath end
+    if header('version') ~= m.version or header('arch') ~= 'x64'
+        or not before:find('\n    "modules": ' .. encode(out, '    ') .. ',\n', 1, true) then
+        wrong[#wrong + 1] = jsonPath
+    end
+    for _, path in ipairs(wrong) do print('  FAIL  ' .. path .. (read(path) and ' is not made from this tree: run manifest64.lua again' or ' is missing')) end
+    os.exit(#wrong == 0 and 0 or 1)
+end
+-- as lib/akacross/test/manifest.lua has it: the version this one replaces, and
+-- autobind's is kept (it is main's, not beta's)
+local previous, last = header('version'), header('lastversion')
 mkdirFor(outPath); mkdirFor(jsonPath)
 assert(deps.writeManifest(outPath, out), 'cannot write ' .. outPath)
 local f = assert(io.open(jsonPath, 'wb'))
 f:write(encode({
     arch = 'x64', version = m.version, updatedBy = 'akacross',
-    lastversion = opt.lastversion or (previous == m.version and last or previous),
+    lastversion = opt.lastversion or ((mod == 'autobind' or previous == m.version) and last) or previous,
     date = os.date('%m/%d/%y'), time = os.date('%H:%M'), timestamp = os.time(), modules = out,
 }, '') .. '\n')
 f:close()
