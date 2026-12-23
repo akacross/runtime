@@ -22,6 +22,16 @@
 ]]
 
 local deps = {}
+
+-- lib or lib64 (akacross.platform); an install that predates it is 32-bit
+local platform do
+    local ok, p = pcall(require, 'akacross.platform')
+    platform = ok and type(p) == 'table' and p or {
+        x64 = false, LIB = 'lib', releases = true,
+        libDir = function(wd) return (wd or getWorkingDirectory()) .. '\\lib\\' end,
+    }
+end
+deps.platform = platform
 deps._VERSION = '0.13.1'
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
@@ -509,13 +519,14 @@ function deps.selfHeal(cfg)
         log(('[%s] ' .. fmt):format(cfg.label, ...))
     end
 
-    -- No natives to repair with (the host tests on Linux): nothing to do.
-    -- lua_thread is checked because it is the one that must be a table.
-    if type(lua_thread) ~= 'table' or type(downloadUrlToFile) ~= 'function' then
+    -- No natives to repair with (the host tests on Linux), or no release
+    -- channel for this platform (64-bit: releases are 32-bit files): nothing
+    -- to do. lua_thread is checked because it is the one that must be a table.
+    if not platform.releases or type(lua_thread) ~= 'table' or type(downloadUrlToFile) ~= 'function' then
         return false
     end
 
-    local libDir = cfg.libDir or (getWorkingDirectory() .. '\\lib\\')
+    local libDir = cfg.libDir or platform.libDir()
     local marker = cfg.markerDir .. '\\.selfheal'
 
     local function pathFor(rel) return libDir .. rel:gsub('/', '\\') end
@@ -701,7 +712,7 @@ end
 --- The installed runtime's version: its manifest's, else (a working copy) its
 --- changelog's newest entry, else nil.
 function deps.runtimeVersion(workDir)
-    local libDir = (workDir or getWorkingDirectory()) .. '\\lib\\' .. deps.RUNTIME .. '\\'
+    local libDir = platform.libDir(workDir) .. deps.RUNTIME .. '\\'
     local m = deps.loadManifest(libDir .. 'manifest.lua')
     if m and m.mod == deps.RUNTIME then return m.version end
     local meta = deps.fileMeta(libDir .. 'changelog.json')
@@ -1203,7 +1214,7 @@ end
 function deps.installedManifests(workDir, except)
     local list = {}
     if type(findFirstFile) ~= 'function' then return list end
-    local libDir = workDir .. '\\lib\\'
+    local libDir = platform.libDir(workDir)
     local handle, name = findFirstFile(libDir .. '*')
     while handle and name do
         if name ~= '.' and name ~= '..' and name ~= except then
@@ -1713,7 +1724,7 @@ function deps.fallbackFiles(cfg, stale)
         table.sort(out)
         return out, urls
     end
-    local libDir = cfg.libDir or ((cfg.workDir or getWorkingDirectory()) .. '\\lib\\')
+    local libDir = cfg.libDir or platform.libDir(cfg.workDir)
     local runtime = deps.loadManifest(libDir .. deps.RUNTIME .. '\\manifest.lua')
     local runtimeFiles = runtime and runtime.mod == deps.RUNTIME and runtime.files or {}
     local own = cfg.mod .. '.'
@@ -1750,13 +1761,13 @@ end
 function deps.sync(cfg)
     assert(cfg and cfg.label and cfg.mod and cfg.version and cfg.reload,
         'akacross.deps.sync: label, mod, version and reload are required')
-    if type(lua_thread) ~= 'table' or type(downloadUrlToFile) ~= 'function' then
+    if not platform.releases or type(lua_thread) ~= 'table' or type(downloadUrlToFile) ~= 'function' then
         return false
     end
     local log = cfg.log or DEFAULT_LOG
     local function say(fmt, ...) log(('[%s] ' .. fmt):format(cfg.label, ...)) end
     local workDir = cfg.workDir or getWorkingDirectory()
-    local libDir = workDir .. '\\lib\\'
+    local libDir = platform.libDir(workDir)
     local stateDir = workDir .. '\\config\\akacross'
     local statePath = stateDir .. '\\sync.lua'
     local manifestPath = libDir .. cfg.mod .. '\\manifest.lua'
@@ -1947,9 +1958,10 @@ end
     failed fetch runs a start on the stock runtime before trying again.
 ]]
 function deps.bootPin(cfg)
+    if not platform.releases then return false end
     local workDir = cfg.workDir or (type(getWorkingDirectory) == 'function' and getWorkingDirectory())
     if not workDir then return false end
-    local libDir = workDir .. '\\lib\\'
+    local libDir = platform.libDir(workDir)
     local log = cfg.log or DEFAULT_LOG
     local function say(fmt, ...) log(('[%s] ' .. fmt):format(cfg.label or cfg.mod:upper(), ...)) end
     local own = deps.loadManifest(libDir .. cfg.mod .. '\\manifest.lua')
@@ -2169,10 +2181,11 @@ end
 ]]
 function deps.syncAssets(cfg, onDone)
     cfg = cfg or {}
+    if not platform.releases then return false end
     local workDir = cfg.workDir or getWorkingDirectory()
     local m = cfg.manifest
     if not m and cfg.mod then
-        m = deps.loadManifest(workDir .. '\\lib\\' .. cfg.mod .. '\\manifest.lua')
+        m = deps.loadManifest(platform.libDir(workDir) .. cfg.mod .. '\\manifest.lua')
     end
     m = m and deps.checkManifest(m)
     if not (m and type(m.assets) == 'table' and next(m.assets)) then return false end
@@ -2208,7 +2221,7 @@ function deps.planRelease(cfg)
     local list = {}
     for i, m in ipairs(manifests) do list[i] = m end
     list[#list + 1] = cfg.downgrade and deps.pinOwnFiles(release) or release
-    local libDir = workDir .. '\\lib\\'
+    local libDir = platform.libDir(workDir)
     local plan = deps.plan(list, {
         libDir = libDir,
         owner = cfg.mod,
@@ -2261,13 +2274,17 @@ function deps.installRelease(cfg, onDone)
     local m, bad = deps.checkManifest(cfg.manifest)
     if not m then onDone(false, 'invalid release manifest: ' .. tostring(bad)) return end
     if m.mod ~= cfg.mod then onDone(false, 'manifest is for ' .. m.mod) return end
+    if not platform.releases then
+        onDone(false, 'releases are 32-bit: this ' .. platform.LIB .. ' install updates from its own build')
+        return
+    end
     -- the shared runtime has no entry: its files and manifest are the release
     local entryless = m.mod == deps.RUNTIME and m.entry == nil
     if not m.entryUrl and not entryless then onDone(false, 'manifest has no entryUrl') return end
 
     local plan = deps.planRelease(cfg)
     local workDir = cfg.workDir or getWorkingDirectory()
-    local libDir = workDir .. '\\lib\\'
+    local libDir = platform.libDir(workDir)
     if not plan.ok then
         local lines = {}
         for _, c in ipairs(plan.conflicts) do lines[#lines + 1] = deps.describeConflict(c) end

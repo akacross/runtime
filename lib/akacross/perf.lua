@@ -29,6 +29,11 @@
 local SHIPS = { 'akacross/perf_host.lua' } -- luacheck: ignore
 
 local M = {_VERSION = '0.2.6'}
+-- lib or lib64 (akacross.platform; an install without it is 32-bit)
+local LIB do
+    local ok, p = pcall(require, 'akacross.platform')
+    LIB = ok and type(p) == 'table' and p.LIB or 'lib'
+end
 local okProtocol, protocol = pcall(require, 'akacross.host_protocol')
 -- the host protocol these calls belong to (akacross.host_protocol)
 M.PROTOCOL = 1
@@ -182,7 +187,7 @@ local function connect()
     local t = now()
     if t < nextConnect then return nil end
     nextConnect = t + 5000
-    local ok, found = pcall(import, getWorkingDirectory() .. '\\lib\\akacross\\perf_host.lua')
+    local ok, found = pcall(import, getWorkingDirectory() .. '\\' .. LIB .. '\\akacross\\perf_host.lua')
     host = script.find(M.HOST)
     if ok and found and host and (not okProtocol or protocol.check(found, M.PROTOCOL)) then
         api, hostId = found, host.id

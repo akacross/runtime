@@ -23,6 +23,11 @@
     net.resolve(host) polls the same way; info.ips on done (curl, lanes).
 ]]
 local M = { _VERSION = '0.1.0' }
+-- lib or lib64 (akacross.platform; an install without it is 32-bit)
+local LIB do
+    local ok, p = pcall(require, 'akacross.platform')
+    LIB = ok and type(p) == 'table' and p.LIB or 'lib'
+end
 -- shipped with every mod that loads this module (test/manifest.lua)
 local SHIPS = {'akacross/net.dll'}
 
@@ -82,7 +87,7 @@ function curl.load()
     end
     ffi = f
     pcall(ffi.cdef, DECLS)
-    local path = M.dllPath or (getWorkingDirectory() .. '\\lib\\akacross\\net.dll')
+    local path = M.dllPath or (getWorkingDirectory() .. '\\' .. LIB .. '\\akacross\\net.dll')
     local ok, lib = pcall(ffi.load, path)
     if not ok then curlWhy = tostring(lib); return nil, curlWhy end
     local okV, version = pcall(function() return lib.net_version() end)

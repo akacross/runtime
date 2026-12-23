@@ -2,6 +2,11 @@
 -- this module import()s, read from the source by the manifest generator.
 local SHIPS = { 'akacross/overlay_host.lua' } -- luacheck: ignore
 local M = {_VERSION = '0.2.9'}
+-- lib or lib64 (akacross.platform; an install without it is 32-bit)
+local LIB do
+    local ok, p = pcall(require, 'akacross.platform')
+    LIB = ok and type(p) == 'table' and p.LIB or 'lib'
+end
 local okProtocol, protocol = pcall(require, 'akacross.host_protocol')
 -- the host protocol these calls belong to (akacross.host_protocol)
 M.PROTOCOL = 1
@@ -85,10 +90,16 @@ function M.new(name, priority, env)
     local owner = env.owner
     local find = env.find or function() return script.find(M.HOST) end
     local clock = env.clock or os.clock
-    local frame = env.frame or function() return require('memory').getuint32(0xB7CB4C) end
+    -- the game's frame counter (CTimer::m_FrameCounter): 32-bit gta_sa.exe only;
+    -- no 64-bit script reaches the host anyway (no import across states there)
+    local frame = env.frame or function()
+        if LIB ~= 'lib' then return 0 end
+        return require('memory').getuint32(0xB7CB4C)
+    end
     local encode = env.encode or encodeJson
     local connect = env.connect or function()
-        return import(getWorkingDirectory() .. '\\lib\\akacross\\overlay_host.lua')
+        if LIB ~= 'lib' then error('no shared renderer on 64-bit', 0) end
+        return import(getWorkingDirectory() .. '\\' .. LIB .. '\\akacross\\overlay_host.lua')
     end
     local log = env.log or DEFAULT_LOG
     -- watch(fn) -> true when fn(id) will be called as any script terminates.

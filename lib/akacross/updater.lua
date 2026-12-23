@@ -31,6 +31,15 @@
 ]]
 
 local M = { _VERSION = '0.6.2' }
+-- lib or lib64; on 64-bit (ReSAMP) there is no release channel to update
+-- from: the releases ship 32-bit files
+local platform do
+    local ok, p = pcall(require, 'akacross.platform')
+    platform = ok and type(p) == 'table' and p
+        or {x64 = false, LIB = 'lib', releases = true, libDir = function(wd) return (wd or getWorkingDirectory()) .. '\\lib\\' end}
+end
+M.platform = platform
+local NO_RELEASES = 'Updates are not available for the 64-bit (lib64) install: releases are 32-bit.'
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -147,6 +156,10 @@ function Updater:pendingVersion() return self.pending end
 -- check(announce): fetch and compare. `announce` also reports up to date (a
 -- typed check wants it, the startup one does not).
 function Updater:check(announce)
+    if not platform.releases then
+        if announce and self.say then self.say(NO_RELEASES) end
+        return
+    end
     local manifestUrl = resolve(self.manifestUrl)
     local decode = self.decodeJson or decodeJson
     if manifestUrl and self.mod and self.versionFile and type(decode) == 'function' then
@@ -224,6 +237,10 @@ end
 -- install(): stage to `<script>.new`, validate, install, reload. onBegin (where
 -- a caller persists updateInProgress) fires only once the bytes are proven.
 function Updater:install()
+    if not platform.releases then
+        if self.say then self.say(NO_RELEASES) end
+        return
+    end
     local deps = require('akacross.deps')
     if self.release and deps.installRelease then
         self.say(('Downloading %s %s and the libraries it needs...'):format(self.label, self.release.version))
@@ -418,8 +435,8 @@ function M.reloadRuntimeScripts()
         if s.path ~= mePath then
             if name:find('^akacross%.') then
                 hosts[#hosts + 1] = s
-            elseif has(('%s\\lib\\%s\\changelog.json'):format(wd, name))
-                or has(('%s\\lib\\%s\\manifest.lua'):format(wd, name)) then
+            elseif has(('%s%s\\changelog.json'):format(platform.libDir(wd), name))
+                or has(('%s%s\\manifest.lua'):format(platform.libDir(wd), name)) then
                 mods[#mods + 1] = s
             end
         end
@@ -656,6 +673,13 @@ end
 
 function Release:check(announce, callback)
     if self:busy() then return end
+    if not platform.releases then
+        self.status, self.content = 'unsupported', nil
+        if announce and not self.o.quietOffers then self.say(NO_RELEASES) end
+        if self.installWhenFound then self.installWhenFound = false end
+        if callback then callback(self.status) end
+        return
+    end
     -- the shared runtime is checked alongside, whatever this one finds
     if self.runtime and not self.runtime:busy() then self.runtime:check(announce) end
     self.status, self.checkStarted = 'checking', os.clock()
@@ -811,6 +835,10 @@ end
     only: the entry alone.
 ]]
 function Release:install(force)
+    if not platform.releases then
+        self.say(NO_RELEASES)
+        return
+    end
     local content = self.content
     if not content then
         self.say('No release information yet - check for updates first.')
@@ -862,7 +890,7 @@ function Release:installLegacy(content)
     for _, rel in ipairs(content.files) do
         -- remote input: plain lib-relative paths only
         if type(rel) == 'string' and not rel:find('%.%.') and not rel:find('^[\\/]') then
-            local target = wd .. '\\lib\\' .. rel:gsub('/', '\\')
+            local target = platform.libDir(wd) .. rel:gsub('/', '\\')
             list[#list + 1] = {url = self:url('lib/' .. rel), path = target .. '.new', replace = true, target = target}
         end
     end
@@ -918,7 +946,7 @@ function Release:integrity()
             return {state = 'unverified', own = {}, runtime = {}, reason = 'akacross.deps is too old to verify'}
         end
         local wd = getWorkingDirectory()
-        local manifest = deps.loadManifest(wd .. '\\lib\\' .. self.mod .. '\\manifest.lua')
+        local manifest = deps.loadManifest(platform.libDir(wd) .. self.mod .. '\\manifest.lua')
         if not manifest or manifest.version ~= self.version then
             return {state = 'unverified', own = {}, runtime = {}, reason = 'no manifest for this version'}
         end
@@ -929,7 +957,7 @@ function Release:integrity()
         end
         for path, spec in pairs(manifest.files or {}) do
             if spec.sha256 then
-                local file = wd .. '\\lib\\' .. path:gsub('/', '\\')
+                local file = platform.libDir(wd) .. path:gsub('/', '\\')
                 local meta = deps.fileMeta(file)
                 if meta and (not spec.version or meta.version == spec.version) then
                     local actual = deps.fileHash(file, wd)
@@ -976,7 +1004,7 @@ end
 function Release:changelogPath()
     if self.o.changeLogPath then return self.o.changeLogPath end
     local wd = type(getWorkingDirectory) == 'function' and getWorkingDirectory() or '.'
-    return ('%s\\lib\\%s\\changelog.json'):format(wd, self.mod)
+    return ('%s%s\\changelog.json'):format(platform.libDir(wd), self.mod)
 end
 
 function Release:localChangelog()
@@ -1140,6 +1168,7 @@ local STATUS_TEXT = {
     idle = 'Not checked yet', checking = 'Checking...', failed = 'Check failed',
     up_to_date = 'Up to date', new_version = 'Update available', beta_version = 'Beta update available',
     outdated = 'Update required', ahead = 'Ahead of the release',
+    unsupported = 'No updates for 64-bit',
 }
 --- 'Update available - 1.2' and the like.
 function Release:statusText()

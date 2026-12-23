@@ -7,6 +7,11 @@
     and its hooks and state live there, not in any Lua state.
 ]]
 local M = { _VERSION = '0.1.5' }
+-- lib or lib64 (akacross.platform; an install without it is 32-bit)
+local LIB do
+    local ok, p = pcall(require, 'akacross.platform')
+    LIB = ok and type(p) == 'table' and p.LIB or 'lib'
+end
 -- shipped with every mod that loads this module (test/manifest.lua)
 local SHIPS = {'akacross/core.dll'}
 
@@ -48,8 +53,14 @@ function M.load()
         why = 'not in the game'
         return nil, why
     end
+    -- core.dll hooks 32-bit gta_sa.exe/samp.dll (DX9, the chat): there is no
+    -- 64-bit build, and its callers fall back as they do without it
+    if LIB ~= 'lib' then
+        why = 'core.dll is 32-bit only'
+        return nil, why
+    end
     pcall(ffi.cdef, M.DECLS)
-    local ok, loaded = pcall(ffi.load, getWorkingDirectory() .. '\\lib\\akacross\\core.dll')
+    local ok, loaded = pcall(ffi.load, getWorkingDirectory() .. '\\' .. LIB .. '\\akacross\\core.dll')
     if not ok then why = tostring(loaded); return nil, why end
     lib = loaded
     return lib

@@ -24,6 +24,11 @@ local imgui = require("akacross.mimgui")
 local bit = require("bit")
 
 local M = {}
+-- lib or lib64 (akacross.platform; an install without it is 32-bit)
+local LIB do
+    local ok, p = pcall(require, 'akacross.platform')
+    LIB = ok and type(p) == 'table' and p.LIB or 'lib'
+end
 
 local bor, lshift = bit.bor, bit.lshift
 local floor, min, max, exp = math.floor, math.min, math.max, math.exp
@@ -46,7 +51,7 @@ local atlasPath do
     if dir then
         atlasPath = dir .. ATLAS_FILE
     elseif type(getWorkingDirectory) == "function" then
-        atlasPath = getWorkingDirectory() .. "\\lib\\akacross\\" .. ATLAS_FILE
+        atlasPath = getWorkingDirectory() .. "\\" .. LIB .. "\\akacross\\" .. ATLAS_FILE
     end
 end
 

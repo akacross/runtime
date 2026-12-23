@@ -1,5 +1,7 @@
-local M = {_VERSION = '0.2.0'}
+local M = {_VERSION = '0.3.0'}
 local selected, instance
+local okPlatform, platform = pcall(require, 'akacross.platform')
+local X64 = okPlatform and type(platform) == 'table' and platform.x64
 local builds = {
     ['1.72'] = 'akacross.mimgui.v1_72',
     ['1.92.8'] = 'akacross.mimgui.v1_92_8',
@@ -26,7 +28,9 @@ local function explain(err, version)
     local okP, prereqs = pcall(require, 'akacross.mimgui.prereqs')
     if not okP or not getWorkingDirectory then return err end
     local dir = 'v' .. version:gsub('%.', '_')
-    local dll = getWorkingDirectory() .. '\\lib\\akacross\\mimgui\\' .. dir .. '\\cimguidx9_' .. dir
+    local libDir = okPlatform and type(platform) == 'table' and platform.libDir()
+        or (getWorkingDirectory() .. '\\lib\\')
+    local dll = libDir .. 'akacross\\mimgui\\' .. dir .. '\\cimguidx9_' .. dir
     local okD, result = pcall(prereqs.diagnose, err, dll)
     if not okD or not result then return err end
     M.prereqs = result
@@ -34,9 +38,43 @@ local function explain(err, version)
     return tostring(err) .. ' -- ' .. result.text
 end
 
+-- The compat layers over an instance, before any UI module loads: compat193
+-- runs 1.93.1-API code on the older builds and resolves both stroke orders;
+-- compat72 keeps unported 1.72-era code running on the newer builds.
+local function applyCompat(version)
+    M.compat = {applied = 0, missing = {}}
+    local function apply(ok, compat, ...)
+        local ran, _, added
+        if ok then ran, _, added = pcall(compat.apply, instance, ...) end
+        if not (ok and ran) then
+            M.compat.error = (M.compat.error and M.compat.error .. '; ' or '') .. tostring(ok and _ or compat)
+            return
+        end
+        M.compat.applied = M.compat.applied + (added or 0)
+        for _, m in ipairs(compat.missing or {}) do M.compat.missing[#M.compat.missing + 1] = m end
+    end
+    if version ~= '1.72' then apply(pcall(require, 'akacross.mimgui.compat72')) end
+    local ok193, compat193 = pcall(require, 'akacross.mimgui.compat193')
+    apply(ok193, compat193, version)
+end
+
+-- 64-bit (ReSAMP): one build, the stock mimgui (ImGui 1.72) compiled into its
+-- MoonLoader, whatever version was asked for. Its dx9 module has the DX9 build's
+-- interface, so the gate goes on as usual.
+local function loadX64()
+    if instance then return instance end
+    local okLoad, loaded = pcall(require, 'mimgui')
+    if not okLoad then error('mimgui (lib64): ' .. tostring(loaded), 0) end
+    selected, instance, M.stock = '1.72', loaded, true
+    applyCompat('1.72')
+    installGate(package.loaded['mimgui.dx9'], package.loaded['mimgui.imgui'], '1.72')
+    return instance
+end
+
 -- Call before importing any UI module to override settings for one script.
 -- A failed native load still requires a fresh Lua state: ffi.cdef cannot undo.
 function M.load(version)
+    if X64 then return loadX64() end
     local explicit = version
     version = version or selected or require('akacross.mimgui.settings').version
     assert(builds[version], 'mimgui: unsupported version ' .. tostring(version) .. ' (use 1.72, 1.92.8 or 1.93.1)')
@@ -61,23 +99,7 @@ function M.load(version)
     local okLoad, loaded = pcall(require, builds[version])
     if not okLoad then error(explain(loaded, version), 0) end
     instance = loaded
-    -- Before any UI module loads: compat193 runs 1.93.1-API code on the
-    -- older builds and resolves both stroke orders; compat72 keeps unported
-    -- 1.72-era code running on the newer builds.
-    M.compat = {applied = 0, missing = {}}
-    local function apply(ok, compat, ...)
-        local ran, _, added
-        if ok then ran, _, added = pcall(compat.apply, instance, ...) end
-        if not (ok and ran) then
-            M.compat.error = (M.compat.error and M.compat.error .. '; ' or '') .. tostring(ok and _ or compat)
-            return
-        end
-        M.compat.applied = M.compat.applied + (added or 0)
-        for _, m in ipairs(compat.missing or {}) do M.compat.missing[#M.compat.missing + 1] = m end
-    end
-    if version ~= '1.72' then apply(pcall(require, 'akacross.mimgui.compat72')) end
-    local ok193, compat193 = pcall(require, 'akacross.mimgui.compat193')
-    apply(ok193, compat193, version)
+    applyCompat(version)
     installGate(package.loaded[builds[version] .. '.dx9'],
         package.loaded[builds[version] .. '.imgui'], version)
     return instance
