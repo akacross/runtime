@@ -17,7 +17,7 @@
     A mod pinned to an older runtime (akacross.deps' pin loader) says so in
     its tab and in the window.
 ]]
-local M = { _VERSION = '0.3.0' }
+local M = { _VERSION = '0.3.1' }
 
 local imgui = require('akacross.mimgui')
 local style = require('akacross.style')
@@ -165,6 +165,7 @@ local function headline(r)
     local s, c = r.status, r.content
     if s == 'checking' then return 'Checking for updates...' end
     if s == 'failed' then return 'Update check failed' end
+    if s == 'unpublished' then return r:statusText() end
     if not c then return 'No release information yet' end
     if s == 'new_version' then return 'Update available - ' .. c.version end
     if s == 'beta_version' then return 'Beta update available - ' .. c.version end

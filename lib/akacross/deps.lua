@@ -23,16 +23,24 @@
 
 local deps = {}
 
--- lib or lib64 (akacross.platform); an install that predates it is 32-bit
+-- Which game this is, 32- or 64-bit (akacross.platform). Without a usable copy
+-- (a repair may be about to fetch it) LuaJIT itself says so.
 local platform do
     local ok, p = pcall(require, 'akacross.platform')
-    platform = ok and type(p) == 'table' and p or {
-        x64 = false, LIB = 'lib', releases = true,
-        libDir = function(wd) return (wd or getWorkingDirectory()) .. '\\lib\\' end,
-    }
+    platform = ok and type(p) == 'table' and p.ARCH and p
+    if not platform then
+        local x64 = jit ~= nil and jit.arch == 'x64'
+        local LIB = x64 and 'lib64' or 'lib'
+        platform = {
+            ARCH = x64 and 'x64' or 'x86', x64 = x64, LIB = LIB,
+            UPDATE_JSON = x64 and 'update64.json' or 'update.json',
+            bits = function(arch) return (arch or (x64 and 'x64' or 'x86')) == 'x64' and '64-bit' or '32-bit' end,
+            libDir = function(wd) return (wd or getWorkingDirectory()) .. '\\' .. LIB .. '\\' end,
+        }
+    end
 end
 deps.platform = platform
-deps._VERSION = '0.13.1'
+deps._VERSION = '0.14.0'
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -216,10 +224,29 @@ function deps.compareVersions(v1, v2)
     return 0
 end
 
+--- dllArch(path) -> 'x86', 'x64', 'other', or nil when it is no Windows binary:
+--- the machine type in the PE header, whatever the file is called.
+function deps.dllArch(path)
+    local f = io.open(path, 'rb') or io.open((path:gsub('\\', '/')), 'rb')
+    if not f then return nil end
+    local head = f:read(64) or ''
+    local arch
+    if #head == 64 and head:sub(1, 2) == 'MZ' then
+        local a, b, c, d = head:byte(61, 64)
+        local pe = f:seek('set', a + b * 256 + c * 65536 + d * 16777216) and f:read(6) or ''
+        if #pe == 6 and pe:sub(1, 4) == 'PE\0\0' then
+            local machine = pe:byte(5) + pe:byte(6) * 256
+            arch = machine == 0x14C and 'x86' or machine == 0x8664 and 'x64' or 'other'
+        end
+    end
+    f:close()
+    return arch
+end
+
 --[[
     validate(path) -> ok, why
     Rejects a download that is empty, an HTML error page served with a 200,
-    or Lua that does not parse.
+    a DLL built for the other game, or Lua that does not parse.
 ]]
 function deps.validate(path)
     local file = io.open(path, "rb")
@@ -229,6 +256,10 @@ function deps.validate(path)
     if #head == 0 then return false, "empty file" end
     if head:find("^%s*<") or head:find("^%s*404") then
         return false, "error page (404?)"
+    end
+    local arch = deps.dllArch(path)
+    if arch and arch ~= platform.ARCH then
+        return false, ("a DLL for the %s game"):format(arch == 'other' and 'wrong' or platform.bits(arch))
     end
     if path:lower():find("%.lua$") then
         local chunk, parseErr = loadfile(path)
@@ -519,10 +550,11 @@ function deps.selfHeal(cfg)
         log(('[%s] ' .. fmt):format(cfg.label, ...))
     end
 
-    -- No natives to repair with (the host tests on Linux), or no release
-    -- channel for this platform (64-bit: releases are 32-bit files): nothing
-    -- to do. lua_thread is checked because it is the one that must be a table.
-    if not platform.releases or type(lua_thread) ~= 'table' or type(downloadUrlToFile) ~= 'function' then
+    -- No natives to repair with (the host tests on Linux): nothing to do.
+    -- lua_thread is checked because it is the one that must be a table. Not on
+    -- 64-bit either: this repairs without a manifest, so nothing would say
+    -- which game the files at baseUrl are for.
+    if platform.x64 or type(lua_thread) ~= 'table' or type(downloadUrlToFile) ~= 'function' then
         return false
     end
 
@@ -655,6 +687,15 @@ end
     `_VERSION` says what a library is; `_COMPAT` (default 0.0.0) the oldest
     version it is a drop-in for, raised only by a breaking change. `>=R`
     accepts V when V >= R, V is below any cap, and _COMPAT <= R.
+
+    `arch` ('x86' or 'x64') says which game a release is for; a manifest
+    without one is 32-bit, as every release before the field was. The other
+    game's manifest is never planned from, repaired from or installed
+    (deps.wrongArch), and lives under names the 32-bit clients never ask for:
+    update64.json and lib64/<mod>/manifest.lua. Its files keep their paths
+    (relative to lib64 there); their URLs point at lib/ for the Lua both games
+    share and at lib64/ for the rest. runtime/tools/manifest64.lua makes one
+    from the 32-bit manifest.
 
     plan() takes every installed mod's manifest (one whose entry is gone does
     not count) and per file keeps the installed copy when it satisfies every
@@ -1064,6 +1105,11 @@ function deps.fileMeta(path)
     if path:find('changelog%.json$') then
         return {version = text:match('"version"%s*:%s*"([^"]+)"')}
     end
+    -- The other game's DLL cannot load here: as good as missing.
+    if text:sub(1, 2) == 'MZ' then
+        local arch = deps.dllArch(path)
+        if arch and arch ~= platform.ARCH then return nil end
+    end
     return {
         version = text:match("_VERSION%s*=%s*['\"]([^'\"]+)['\"]"),
         compat = text:match("_COMPAT%s*=%s*['\"]([^'\"]+)['\"]"),
@@ -1128,6 +1174,7 @@ function deps.checkManifest(m)
     if type(m.mod) ~= 'string' or not m.mod:find('^[%w_]+$') then return nil, 'bad mod name' end
     if type(m.version) ~= 'string' then return nil, 'no version' end
     if type(m.files) ~= 'table' or type(m.requires) ~= 'table' then return nil, 'no files/requires' end
+    if m.arch ~= nil and m.arch ~= 'x86' and m.arch ~= 'x64' then return nil, 'bad arch' end
     if m.entry ~= nil and not isRelPath(m.entry) then return nil, 'bad entry path' end
     for path, f in pairs(m.files) do
         if not isRelPath(path) or type(f) ~= 'table' then return nil, 'bad file ' .. tostring(path) end
@@ -1170,8 +1217,16 @@ function deps.checkManifest(m)
     return m
 end
 
---- Load an installed manifest.lua in an empty environment.
-function deps.loadManifest(path)
+--- wrongArch(m) -> why, when manifest m is the other game's; nil when it is ours.
+function deps.wrongArch(m)
+    local arch = type(m) == 'table' and m.arch or 'x86'
+    if arch == platform.ARCH then return nil end
+    return ('a %s release, and this is the %s game'):format(platform.bits(arch), platform.bits())
+end
+
+--- Load an installed manifest.lua in an empty environment. The other game's is
+--- refused unless `anyArch` (its assets are the same pictures and sounds).
+function deps.loadManifest(path, anyArch)
     local text = readAll(path)
     if not text then return nil, 'missing' end
     local chunk, err = loadstring(text, '=manifest')
@@ -1179,7 +1234,11 @@ function deps.loadManifest(path)
     setfenv(chunk, {})
     local ok, m = pcall(chunk)
     if not ok then return nil, m end
-    return deps.checkManifest(m)
+    local checked, bad = deps.checkManifest(m)
+    if not checked then return nil, bad end
+    local wrong = not anyArch and deps.wrongArch(checked)
+    if wrong then return nil, wrong end
+    return checked
 end
 
 -- Deterministic Lua source for a manifest: sorted keys, strings escaped with
@@ -1688,7 +1747,9 @@ end
     missing, stale or incompatible, and reloads. Conflicts are logged; the mod
     still tries to start. Without a manifest for the running version it first
     fetches it (the branch copy when its version matches, else the tag's) and
-    reloads; failing that, selfHeal repairs missing files.
+    reloads; failing that, selfHeal repairs missing files. On 64-bit only an
+    install that came from a 64-bit release (it has such a manifest) is
+    repaired: anything else was built here, and no release matches it.
 
     cfg:
         label, mod, version          REQUIRED
@@ -1761,7 +1822,7 @@ end
 function deps.sync(cfg)
     assert(cfg and cfg.label and cfg.mod and cfg.version and cfg.reload,
         'akacross.deps.sync: label, mod, version and reload are required')
-    if not platform.releases or type(lua_thread) ~= 'table' or type(downloadUrlToFile) ~= 'function' then
+    if type(lua_thread) ~= 'table' or type(downloadUrlToFile) ~= 'function' then
         return false
     end
     local log = cfg.log or DEFAULT_LOG
@@ -1773,6 +1834,7 @@ function deps.sync(cfg)
     local manifestPath = libDir .. cfg.mod .. '\\manifest.lua'
 
     local own = deps.loadManifest(manifestPath)
+    if platform.x64 and not own then return false end
     if not own or own.version ~= cfg.version then
         local state = readState(statePath)
         local key = 'manifest:' .. cfg.mod
@@ -1958,7 +2020,6 @@ end
     failed fetch runs a start on the stock runtime before trying again.
 ]]
 function deps.bootPin(cfg)
-    if not platform.releases then return false end
     local workDir = cfg.workDir or (type(getWorkingDirectory) == 'function' and getWorkingDirectory())
     if not workDir then return false end
     local libDir = platform.libDir(workDir)
@@ -2028,7 +2089,7 @@ end
 function deps.boot(cfg)
     assert(type(cfg) == 'table' and cfg.mod and cfg.repo and cfg.ref and cfg.version and cfg.dependencies,
         'akacross.deps.boot: mod, repo, ref, version and dependencies are required')
-    local libUrl = cfg.repo .. '/-/raw/' .. cfg.ref .. '/lib/'
+    local libUrl = cfg.repo .. '/-/raw/' .. cfg.ref .. '/' .. platform.LIB .. '/'
     local script = cfg.script
     local reload = cfg.reload or function() if script then script:reload() end end
     if deps.bootPin{mod = cfg.mod, version = cfg.version, label = cfg.label, log = cfg.log,
@@ -2184,7 +2245,7 @@ function deps.syncAssets(cfg, onDone)
     local workDir = cfg.workDir or getWorkingDirectory()
     local m = cfg.manifest
     if not m and cfg.mod then
-        m = deps.loadManifest(platform.libDir(workDir) .. cfg.mod .. '\\manifest.lua')
+        m = deps.loadManifest(platform.libDir(workDir) .. cfg.mod .. '\\manifest.lua', true)
     end
     m = m and deps.checkManifest(m)
     if not (m and type(m.assets) == 'table' and next(m.assets)) then return false end
@@ -2212,6 +2273,7 @@ end
 -- reinstalls.
 function deps.planRelease(cfg)
     local release, bad = deps.checkManifest(cfg.manifest)
+    if release and deps.wrongArch(release) then release, bad = nil, deps.wrongArch(release) end
     if not release then
         return {ok = false, invalid = bad, rows = {}, fetch = {}, conflicts = {}}
     end
@@ -2273,10 +2335,8 @@ function deps.installRelease(cfg, onDone)
     local m, bad = deps.checkManifest(cfg.manifest)
     if not m then onDone(false, 'invalid release manifest: ' .. tostring(bad)) return end
     if m.mod ~= cfg.mod then onDone(false, 'manifest is for ' .. m.mod) return end
-    if not platform.releases then
-        onDone(false, 'releases are 32-bit: this ' .. platform.LIB .. ' install updates from its own build')
-        return
-    end
+    local wrong = deps.wrongArch(m)
+    if wrong then onDone(false, wrong) return end
     -- the shared runtime has no entry: its files and manifest are the release
     local entryless = m.mod == deps.RUNTIME and m.entry == nil
     if not m.entryUrl and not entryless then onDone(false, 'manifest has no entryUrl') return end

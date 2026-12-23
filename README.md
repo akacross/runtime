@@ -18,6 +18,7 @@ moonloader/
   lib/akacross/mimgui/     mimgui 1.72, 1.92.8 and 1.93.1 builds behind one loader
   lib/akacross/net.dll     HTTPS client (static libcurl) behind akacross.net
   lib/akacross/manifest.lua   release manifest (hashes for the updater)
+  lib64/                   the 64-bit (ReSAMP) versions of what has to differ
 ```
 
 Players download from `https://updates.akacross.com/akacross/runtime/-/raw/<tag>/`,
@@ -26,6 +27,28 @@ with this GitHub repository as the fallback. Each mod's manifest pins its
 tested with.
 
 Needs MoonLoader 026, and SAMPFUNCS and CLEO or moonsamp.
+
+## 32-bit and 64-bit
+
+SA-MP 0.3.7 is a 32-bit game and ReSAMP a 64-bit one. A release is for one of
+them, and the updater and the automatic repair only take their own:
+
+| | 32-bit | 64-bit |
+|---|---|---|
+| Libraries | `moonloader/lib` | `moonloader/lib64` |
+| Release file on a branch | `update.json` | `update64.json` |
+| Manifest | `lib/<mod>/manifest.lua` | `lib64/<mod>/manifest.lua`, with `arch = "x64"` |
+
+- A manifest without `arch` is 32-bit. One for the other game is refused.
+- A downloaded DLL is refused, and an installed one replaced, when its header
+  says it was built for the other game.
+- The 64-bit game installs nothing that has no 64-bit manifest: no bare entry
+  script, no version file, no `files` list.
+
+`tools/manifest64.lua` makes the 64-bit manifest and `update64.json` from a
+freshly generated 32-bit manifest; commit both under the same tag.
+`luajit tools/arch_test.lua` checks all of this for both games. On a PC, other
+tests need `AKACROSS_ARCH=x86` to stand for the 32-bit game.
 
 ## Versions
 

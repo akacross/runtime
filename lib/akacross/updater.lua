@@ -30,16 +30,35 @@
     Most mods use the release flow below (M.release) instead.
 ]]
 
-local M = { _VERSION = '0.6.2' }
--- lib or lib64; on 64-bit (ReSAMP) there is no release channel to update
--- from: the releases ship 32-bit files
+local M = { _VERSION = '0.7.0' }
+-- Which game this is, 32- or 64-bit (akacross.platform). Without a usable copy
+-- LuaJIT itself says so.
 local platform do
     local ok, p = pcall(require, 'akacross.platform')
-    platform = ok and type(p) == 'table' and p
-        or {x64 = false, LIB = 'lib', releases = true, libDir = function(wd) return (wd or getWorkingDirectory()) .. '\\lib\\' end}
+    platform = ok and type(p) == 'table' and p.ARCH and p
+    if not platform then
+        local x64 = jit ~= nil and jit.arch == 'x64'
+        local LIB = x64 and 'lib64' or 'lib'
+        platform = {
+            ARCH = x64 and 'x64' or 'x86', x64 = x64, LIB = LIB,
+            UPDATE_JSON = x64 and 'update64.json' or 'update.json',
+            bits = function(arch) return (arch or (x64 and 'x64' or 'x86')) == 'x64' and '64-bit' or '32-bit' end,
+            libDir = function(wd) return (wd or getWorkingDirectory()) .. '\\' .. LIB .. '\\' end,
+        }
+    end
 end
 M.platform = platform
-local NO_RELEASES = 'Updates are not available for the 64-bit (lib64) install: releases are 32-bit.'
+
+-- Why manifest m is not for this game, or nil. Not deps.wrongArch: this file can
+-- run beside an older deps.lua while a repair is half done.
+local function wrongArch(m)
+    local arch = type(m) == 'table' and m.arch or 'x86'
+    if arch == platform.ARCH then return nil end
+    return ('a %s release, and this is the %s game'):format(platform.bits(arch), platform.bits())
+end
+-- 64-bit installs only from a release that says it is 64-bit: a version file, a
+-- `files` list or a bare script names no game, so those paths stay 32-bit.
+local NO_RELEASE = 'No 64-bit release of %s found.'
 -- The default `log`: the script's logger (akacross.log), or print without it.
 local DEFAULT_LOG do
     local ok, logM = pcall(require, 'akacross.log')
@@ -156,11 +175,10 @@ function Updater:pendingVersion() return self.pending end
 -- check(announce): fetch and compare. `announce` also reports up to date (a
 -- typed check wants it, the startup one does not).
 function Updater:check(announce)
-    if not platform.releases then
-        if announce and self.say then self.say(NO_RELEASES) end
-        return
-    end
     local manifestUrl = resolve(self.manifestUrl)
+    if platform.x64 and type(manifestUrl) == 'string' then
+        manifestUrl = manifestUrl:gsub('/update%.json$', '/' .. platform.UPDATE_JSON)
+    end
     local decode = self.decodeJson or decodeJson
     if manifestUrl and self.mod and self.versionFile and type(decode) == 'function' then
         local path = self.versionFile .. '.update.json'
@@ -179,6 +197,11 @@ function Updater:check(announce)
             end
             local release = okDecode and type(data) == 'table' and type(data.modules) == 'table'
                 and deps.checkManifest(data.modules)
+            if release and wrongArch(release) then
+                self.log(('%s: %s - ignored'):format(self.label, wrongArch(release)))
+                if announce then self.say(('No %s release of %s found.'):format(platform.bits(), self.label)) end
+                return
+            end
             if not (release and release.mod == self.mod and type(release.version) == 'string') then
                 -- No usable manifest: the plain version file still works.
                 return self:checkVersionFile(announce)
@@ -196,6 +219,10 @@ function Updater:check(announce)
 end
 
 function Updater:checkVersionFile(announce)
+    if platform.x64 then
+        if announce then self.say(NO_RELEASE:format(self.label)) end
+        return
+    end
     local url = resolve(self.versionUrl)
     local path = self.versionFile
     if not (url and path) then return end
@@ -237,10 +264,6 @@ end
 -- install(): stage to `<script>.new`, validate, install, reload. onBegin (where
 -- a caller persists updateInProgress) fires only once the bytes are proven.
 function Updater:install()
-    if not platform.releases then
-        if self.say then self.say(NO_RELEASES) end
-        return
-    end
     local deps = require('akacross.deps')
     if self.release and deps.installRelease then
         self.say(('Downloading %s %s and the libraries it needs...'):format(self.label, self.release.version))
@@ -259,6 +282,12 @@ function Updater:install()
             self.say(('Update installed (%d file(s)). Reloading the script now.'):format(count or 0))
             self.reload()
         end)
+        return
+    end
+
+    if platform.x64 then
+        self.onFail('no 64-bit release')
+        self.say(NO_RELEASE:format(self.label))
         return
     end
 
@@ -325,10 +354,14 @@ end
     <repo>/-/raw/<branch>/<entry>.txt (`version: X`, entry-only updates). A
     repo serving neither stays silent unless asked.
 
+    The 64-bit game asks for update64.json and nothing else, and either game
+    drops a release whose manifest is marked for the other.
+
     STATUS: idle | checking | failed | up_to_date | new_version |
     beta_version | outdated (below the release's `lastversion`) | ahead (the
     installed build is newer than the channel's release: a development copy,
-    or a beta build with Beta off).
+    or a beta build with Beta off) | unpublished (nothing for this game:
+    64-bit, or a channel holding the other game's release).
 
     A check never installs; it offers (chat line, toast, banner). Installing
     takes Install or a typed `/<cmd> update`, whose installWhenFound is
@@ -553,15 +586,22 @@ end
 
 -- update.json -> the normalized release: version (top level, else the
 -- manifest's), lastversion, the publish fields, files, and the CHECKED
--- manifest. nil when it names no version.
+-- manifest. nil when it names no version, or is not for this game.
 function Release:normalize(data)
     if type(data) ~= 'table' then return nil end
     local deps = depsModule()
     local manifest
     if type(data.modules) == 'table' and deps and deps.checkManifest then
         local m = deps.checkManifest(data.modules)
+        local wrong = m and wrongArch(m)
+        if wrong then
+            self.foreignRelease = true
+            logf(self, 'warn', 'update: %s - ignored', wrong)
+            return nil
+        end
         if m and m.mod == self.mod then manifest = m end
     end
+    if platform.x64 and not manifest then return nil end
     local version = type(data.version) == 'string' and data.version or (manifest and manifest.version)
     if type(version) ~= 'string' then return nil end
     return {
@@ -673,13 +713,7 @@ end
 
 function Release:check(announce, callback)
     if self:busy() then return end
-    if not platform.releases then
-        self.status, self.content = 'unsupported', nil
-        if announce and not self.o.quietOffers then self.say(NO_RELEASES) end
-        if self.installWhenFound then self.installWhenFound = false end
-        if callback then callback(self.status) end
-        return
-    end
+    self.foreignRelease = false
     -- the shared runtime is checked alongside, whatever this one finds
     if self.runtime and not self.runtime:busy() then self.runtime:check(announce) end
     self.status, self.checkStarted = 'checking', os.clock()
@@ -710,6 +744,11 @@ function Release:check(announce, callback)
             target = nil
         end
         local content = target and found[target]
+        if not content and (platform.x64 or self.foreignRelease) then
+            self:unpublished(announce)
+            if callback then callback(self.status) end
+            return
+        end
         if not content and self.o.entryless then
             self:failed(announce)
             if callback then callback(self.status) end
@@ -732,7 +771,7 @@ function Release:check(announce, callback)
         if callback then callback(self.status) end
     end
     for _, c in ipairs(fetchList) do
-        self:fetchJson(self:branchUrl(c) .. 'update.json', 'update.' .. c .. '.json.tmp', function(data)
+        self:fetchJson(self:branchUrl(c) .. platform.UPDATE_JSON, 'update.' .. c .. '.json.tmp', function(data)
             found[c] = self:normalize(data)
             pending = pending - 1
             if pending == 0 then finish() end
@@ -744,6 +783,15 @@ function Release:failed(announce)
     self.status, self.content = 'failed', nil
     if announce and not self.o.quietOffers then self.say('Could not reach the update server.') end
     if self.installWhenFound then self.installWhenFound = false end
+end
+
+-- Nothing on the channels is for this game.
+function Release:unpublished(announce)
+    self.status, self.content = 'unpublished', nil
+    if announce and not self.o.quietOffers then
+        self.say(('No %s release of %s found.'):format(platform.bits(), self.label))
+    end
+    self.installWhenFound = false
 end
 
 function Release:answer(content, announce)
@@ -835,10 +883,6 @@ end
     only: the entry alone.
 ]]
 function Release:install(force)
-    if not platform.releases then
-        self.say(NO_RELEASES)
-        return
-    end
     local content = self.content
     if not content then
         self.say('No release information yet - check for updates first.')
@@ -872,6 +916,10 @@ function Release:install(force)
     end
     if self.o.entryless then
         self.say(('%s %s has no manifest to install from.'):format(self.label, content.version))
+        return
+    end
+    if platform.x64 then
+        self.say(NO_RELEASE:format(self.label))
         return
     end
     if content.files then return self:installLegacy(content) end
@@ -1168,7 +1216,7 @@ local STATUS_TEXT = {
     idle = 'Not checked yet', checking = 'Checking...', failed = 'Check failed',
     up_to_date = 'Up to date', new_version = 'Update available', beta_version = 'Beta update available',
     outdated = 'Update required', ahead = 'Ahead of the release',
-    unsupported = 'No updates for 64-bit',
+    unpublished = platform.x64 and 'No 64-bit release found' or 'No 32-bit release found',
 }
 --- 'Update available - 1.2' and the like.
 function Release:statusText()
