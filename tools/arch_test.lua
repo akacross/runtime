@@ -244,6 +244,47 @@ quiet(function() -- a missing file and a DLL of the other game
     asked = {}; started = sync('1.0')
     ok(not started and #asked == 0, 'and the next start has nothing to do')
 end)
+quiet(function() -- many mods miss one shared DLL and all fetch it at once
+    reset()
+    local shared = file(arch, nil, HOST .. 'runtime/-/raw/v1.0/' .. mine.lib .. '/shared.dll', DLL[arch])
+    local mods, download, remove, open = {'one', 'two', 'three', 'four', 'five'}, downloadUrlToFile, os.remove, io.open
+    for _, mod in ipairs(mods) do
+        write(WD .. '/' .. mod .. '.lua', "script_version('1.0')")
+        mkdir(WD .. '/' .. mine.lib .. '/' .. mod)
+        deps.writeManifest(lib(mod .. '/manifest.lua'), {schema = 1, mod = mod, version = '1.0', arch = arch == 'x64' and 'x64' or nil,
+            entry = mod .. '.lua', files = {['shared.dll'] = shared}, requires = {['shared.dll'] = ''}})
+    end
+    -- downloads land in two halves, each mod's a little later than the last
+    local order = 0
+    downloadUrlToFile = function(url, path, callback)
+        asked[#asked + 1] = url; order = order + 1
+        local late = order * 3
+        lua_thread.create(function()
+            for _ = 1, late do wait() end
+            local bytes = server[url] or '<html>404</html>'
+            write(path, bytes:sub(1, 5000)); wait(); wait(); write(path, bytes); wait(); callback(1, 6); callback(1, 58)
+        end)
+    end
+    -- the first mod to get it loads it: from then on Windows keeps it as it is
+    local locked = false
+    os.remove = function(p) if locked and unix(p):find('/shared%.dll$') then return nil, 'locked' end return remove(p) end
+    io.open = function(p, m) if locked and unix(p):find('/shared%.dll$') and m == 'wb' then return nil, 'locked' end return open(p, m) end
+    local reloads, notices = {}, 0
+    for _, mod in ipairs(mods) do
+        package.loaded['akacross.deps'] = nil   -- every script has its own Lua state
+        local own = require('akacross.deps')
+        own.repairNotice = function() notices = notices + 1 end
+        thisScript = function() return {name = mod, version = '1.0'} end
+        own.sync{label = mod, mod = mod, version = '1.0', log = function() end, reload = function() reloads[mod] = true; locked = true end}
+    end
+    pump()
+    downloadUrlToFile, os.remove, io.open, thisScript = download, remove, open, nil
+    for _, mod in ipairs(mods) do ok(reloads[mod], 'mod ' .. mod .. ' is repaired and starts') end
+    eq(notices, 0, 'no repair fails')
+    eq(read(lib('shared.dll')), DLL[arch], 'the shared DLL is whole')
+    local left = io.popen(("find '%s' -name '*.new' | wc -l"):format(WD)):read('*n')
+    eq(left, 0, 'no staged copies are left')
+end)
 quiet(function() -- the server hands out the other game's DLL, hash and all
     reset(); installManifest(release(arch, '1.0', DLL[OTHER]))
     write(WD .. '/demo.lua', "script_version('1.0')")

@@ -1513,8 +1513,13 @@ end
 
     items: {{url, target, sha256?}}, absolute targets installed in list order:
     libraries first, the entry LAST (its swap is the commit point). All are
-    staged to <target>.new and every one is validated (and hash-checked)
+    staged to <target>.<script>.new and every one is validated (and hash-checked)
     before any is installed; one failure leaves the install untouched.
+
+    Several mods missing one shared file all fetch it at once: the script's
+    name keeps their staged copies apart, and a target that already holds the
+    wanted bytes (another mod was first, and may have the DLL loaded) counts
+    as installed and is not touched.
 
     cfg.log, cfg.validate(item, stagedPath) -> ok, why  (extra per-item checks,
     e.g. an entry must carry the advertised version)
@@ -1528,14 +1533,23 @@ end
     onDone(ok, message, installedCount, result): result.installed and
     result.failed list the items
 ]]
+-- The calling script's name, as a file name part ('' outside the game).
+local function stagingTag()
+    if type(thisScript) ~= 'function' then return '' end
+    local ok, name = pcall(function() return thisScript().name end)
+    name = ok and type(name) == 'string' and name:gsub('[^%w_%-]', '') or ''
+    return name ~= '' and ('.' .. name) or ''
+end
+
 function deps.applyPlan(items, cfg, onDone)
     cfg = cfg or {}
     local log = cfg.log or DEFAULT_LOG
     if #items == 0 then onDone(true, 'nothing to do', 0, {installed = {}, failed = {}}) return end
 
     local total = #items
+    local tag = stagingTag()
     for _, item in ipairs(items) do
-        item.staging = item.target .. '.new'
+        item.staging = item.target .. tag .. '.new'
         item.fetchUrl, item.why = nil, nil
         local folder = item.target:match('^(.*)[\\/][^\\/]+$')
         if folder then createDirectory(folder) end
@@ -1635,6 +1649,27 @@ function deps.applyPlan(items, cfg, onDone)
         return valid, bad
     end
 
+    -- Whether the target already holds the wanted bytes.
+    local function inPlace(item)
+        local h = item.sha256 and hasher()
+        return h and h.file(item.target) == item.sha256 or false
+    end
+    -- Which of a validated list are in place: only a target of the staged
+    -- file's size is hashed, off the game thread.
+    local function alreadyInPlace(list)
+        local same, paths, done = {}, {}, {}
+        for _, item in ipairs(list) do
+            local size = item.sha256 and fileStamp(item.target)
+            if size and size == fileStamp(item.staging) then
+                same[#same + 1], paths[#paths + 1] = item, item.target
+            end
+        end
+        for i, sha in ipairs(hashStagedFiles(paths)) do
+            if sha == same[i].sha256 then done[same[i]] = true end
+        end
+        return done
+    end
+
     local function fail(failed, message, count, installed)
         for _, item in ipairs(failed) do os.remove(item.staging) end
         onDone(false, message, count, {installed = installed or {}, failed = failed})
@@ -1645,6 +1680,15 @@ function deps.applyPlan(items, cfg, onDone)
     deps.thread(function()
         drive()
         local valid, failed = check(items)
+        local there = {}
+        for i = #failed, 1, -1 do
+            local item = failed[i]
+            if inPlace(item) then
+                table.remove(failed, i)
+                os.remove(item.staging)
+                there[item], valid[#valid + 1] = true, item
+            end
+        end
 
         -- Whatever did not come from our host gets one more try from its
         -- GitHub copy (same ref, same bytes, same hash).
@@ -1681,13 +1725,20 @@ function deps.applyPlan(items, cfg, onDone)
             return
         end
 
+        local staged = {}
+        for _, item in ipairs(valid) do if not there[item] then staged[#staged + 1] = item end end
+        for item in pairs(alreadyInPlace(staged)) do there[item] = true end
+
         if #valid > 0 and cfg.beforeInstall then cfg.beforeInstall() end
         local installed = {}
         for _, item in ipairs(valid) do
-            local ok, err = deps.installFile(item.staging, item.target)
+            local ok, err = there[item], nil
+            if not ok then ok, err = deps.installFile(item.staging, item.target) end
+            if not ok and inPlace(item) then ok, there[item] = true, true end
             if ok then
+                if there[item] then os.remove(item.staging) end
                 installed[#installed + 1] = item
-                log('installed ' .. item.target)
+                log((there[item] and 'already in place: ' or 'installed ') .. item.target)
             elseif cfg.partial then
                 item.why = ('could not install (%s)'):format(tostring(err))
                 failed[#failed + 1] = item
