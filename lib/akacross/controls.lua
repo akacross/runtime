@@ -39,6 +39,8 @@
 ]]
 
 local ffi = require 'ffi'
+local platform = require('akacross.platform')
+local game = platform.game   -- ReSAMP's functions on 64-bit, nil on 32-bit
 
 local M = { _VERSION = '0.1.1' }
 
@@ -60,7 +62,7 @@ assert(ffi.sizeof('acp_ControllerAction') == 0x20, 'acp_ControllerAction size mi
 
 -- m_Actions. The cast is free; only a read touches the page, so the module
 -- loads outside the game.
-local actions = ffi.cast('acp_ControllerAction*', 0xB70D08)
+local actions = platform.ptr('acp_ControllerAction*', 0xB70D08)
 
 M.ACTION_COUNT = 59
 M.TYPE_COUNT   = 4
@@ -733,6 +735,48 @@ local setKeyFn      = ffi.cast('void (__thiscall *)(void*, int, uint32_t, int)',
 local deleteMatchFn = ffi.cast('void (__thiscall *)(void*, int, uint32_t, int)', 0x531C90)
 local clearFn       = ffi.cast('void (__thiscall *)(void*, int, int)', 0x52FD70)
 local translateFn   = ffi.cast('int (__cdecl *)(uint32_t*, long, unsigned int)', 0x747820)
+
+--[[
+    64-bit: the same three functions are ReSAMP's own, and GTATranslateKey is
+    ported (it reads window messages, which ReSAMP makes from SDL's keys).
+    KF_EXTENDED (lParam bit 24) tells the arrows, Home, End, ... from the
+    numpad's with Num Lock off, and right Ctrl, Alt and numpad Enter.
+]]
+if game then
+    setKeyFn = function(_, action, key, ctype) game.setControllerKey(action, key, ctype) end
+    deleteMatchFn = function(_, action, key, ctype) game.deleteControllerKey(action, key, ctype) end
+    clearFn = function(_, action, ctype) game.setControllerKey(action, 0, ctype) end
+    local K = M.KEY
+    local NAMED = {}
+    for code, vk in pairs(RS_TO_VK) do NAMED[vk] = code end
+    -- vk -> {with KF_EXTENDED, without}
+    local EXTENDED = {
+        [0x0D] = {K.PADENTER, K.ENTER}, [0x11] = {K.RCTRL, K.LCTRL}, [0x12] = {K.RALT, K.LALT},
+        [0x21] = {K.PGUP, K.PADPGUP}, [0x22] = {K.PGDN, K.PADPGDN}, [0x23] = {K.END, K.PADEND},
+        [0x24] = {K.HOME, K.PADHOME}, [0x25] = {K.LEFT, K.PADLEFT}, [0x26] = {K.UP, K.PADUP},
+        [0x27] = {K.RIGHT, K.PADRIGHT}, [0x28] = {K.DOWN, K.PADDOWN}, [0x2D] = {K.INS, K.PADINS},
+        [0x2E] = {K.DEL, K.PADDEL},
+    }
+    pcall(ffi.cdef, 'unsigned int __stdcall MapVirtualKeyA(unsigned int code, unsigned int type);')
+    local loadedUser, user32 = pcall(ffi.load, 'user32')
+    translateFn = function(out, lparam, vk)
+        out[0] = M.NONE
+        lparam = tonumber(lparam) or 0
+        if lparam < 0 then lparam = lparam + 0x100000000 end
+        local pair = EXTENDED[vk]
+        local code = pair and pair[math.floor(lparam / 0x1000000) % 2 == 1 and 1 or 2]
+            or vk == 0x0C and K.PAD5 or NAMED[vk]
+        if not code and (vk >= 0x30 and vk <= 0x39 or vk >= 0x41 and vk <= 0x5A or vk == 0x20) then code = vk end
+        if not code and loadedUser then
+            local ok, ch = pcall(user32.MapVirtualKeyA, vk, 2)   -- MAPVK_VK_TO_CHAR
+            ch = ok and tonumber(ch) % 0x10000 or 0
+            if ch > 0 and ch < 1000 then code = ch end
+        end
+        if not code then return 0 end
+        out[0] = code
+        return 1
+    end
+end
 
 -- Reused: GTATranslateKey writes rsNULL into it first.
 local keyOut = ffi.new('uint32_t[1]')

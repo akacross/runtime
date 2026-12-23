@@ -30,6 +30,7 @@
 ]]
 
 local ffi = require 'ffi'
+assert(not require('akacross.platform').x64, 'akacross.settings is for the 32-bit game')
 
 local M = { _VERSION = '0.3.0' }
 

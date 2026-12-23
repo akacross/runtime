@@ -28,6 +28,7 @@ function M.color(id, default)
     return default or 0xFFFFFFFF
 end
 
+local game = require('akacross.platform').game   -- ReSAMP's functions, nil on 32-bit
 local okMem, mem = pcall(require, 'memory')
 if not okMem then mem = nil end
 
@@ -82,6 +83,10 @@ end
 
 --- The star count, 0..6.
 function M.wantedLevel()
+    if game then
+        local okLevel, found, level = pcall(storeWantedLevel, PLAYER_HANDLE)
+        return okLevel and found and tonumber(level) or 0
+    end
     if not mem then return 0 end
     local ok, v = pcall(mem.getuint8, M.ADDR.WANTED_LEVEL)
     return (ok and type(v) == 'number') and v or 0
@@ -90,6 +95,10 @@ end
 -- Ammo in the CLIP (getAmmoInCharWeapon is the total): CPed ->
 -- m_aWeapons[slot].ammoInClip. A null ped pointer reads as zero.
 function M.ammoInClip(ped, weapon)
+    if game then
+        local okSlot, slot = pcall(getWeapontypeSlot, weapon)
+        return okSlot and type(slot) == 'number' and game.getAmmoInClip(ped, slot) or 0
+    end
     if not mem then return 0 end
     local okPtr, ptr = pcall(getCharPointer, ped)
     if not okPtr or not ptr or ptr == 0 then return 0 end
@@ -114,6 +123,7 @@ local getBone, boneOut
 
 --- bonePosition(ped, bone) -> x, y, z of a ped's bone (8 is the head), or nil.
 function M.bonePosition(ped, bone)
+    if game then return game.getBonePosition(ped, bone) end
     if not okFfi then return nil end
     if not getBone then
         getBone = ffi.cast('int (__thiscall*)(void*, float*, int, bool)', M.ADDR.GET_BONE)

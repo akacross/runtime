@@ -58,16 +58,18 @@ local function applyCompat(version)
     apply(ok193, compat193, version)
 end
 
--- 64-bit (ReSAMP): one build, the stock mimgui (ImGui 1.72) compiled into its
--- MoonLoader, whatever version was asked for. Its dx9 module has the DX9 build's
--- interface, so the gate goes on as usual.
+-- 64-bit (ReSAMP): one build, 1.72, on the ImGui compiled into its MoonLoader,
+-- whatever version was asked for: runtime/lib64 has the files of v1_72 that
+-- differ. A script that loaded the stock mimgui first keeps it, as below.
 local function loadX64()
     if instance then return instance end
-    local okLoad, loaded = pcall(require, 'mimgui')
+    local stock = package.loaded['mimgui']
+    local name = type(stock) == 'table' and 'mimgui' or builds['1.72']
+    local okLoad, loaded = pcall(require, name)
     if not okLoad then error('mimgui (lib64): ' .. tostring(loaded), 0) end
-    selected, instance, M.stock = '1.72', loaded, true
+    selected, instance, M.stock = '1.72', loaded, name == 'mimgui'
     applyCompat('1.72')
-    installGate(package.loaded['mimgui.dx9'], package.loaded['mimgui.imgui'], '1.72')
+    installGate(package.loaded[name .. '.dx9'], package.loaded[name .. '.imgui'], '1.72')
     return instance
 end
 

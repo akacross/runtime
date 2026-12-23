@@ -90,15 +90,9 @@ function M.new(name, priority, env)
     local owner = env.owner
     local find = env.find or function() return script.find(M.HOST) end
     local clock = env.clock or os.clock
-    -- the game's frame counter (CTimer::m_FrameCounter): 32-bit gta_sa.exe only;
-    -- no 64-bit script reaches the host anyway (no import across states there)
-    local frame = env.frame or function()
-        if LIB ~= 'lib' then return 0 end
-        return require('memory').getuint32(0xB7CB4C)
-    end
+    local frame = env.frame or function() return require('memory').getuint32(0xB7CB4C) end
     local encode = env.encode or encodeJson
     local connect = env.connect or function()
-        if LIB ~= 'lib' then error('no shared renderer on 64-bit', 0) end
         return import(getWorkingDirectory() .. '\\' .. LIB .. '\\akacross\\overlay_host.lua')
     end
     local log = env.log or DEFAULT_LOG

@@ -33,6 +33,8 @@ function M.new(env)
     local find = env.find or function() return script.find(M.HOST) end
     local clock = env.clock or os.clock
     local connect = env.connect or function()
+        -- the gate hooks samp.dll's chat handler: 32-bit only
+        if require('akacross.platform').x64 then error('no chat gate on 64-bit', 0) end
         return import(getWorkingDirectory() .. '\\lib\\akacross\\chat_gate.lua')
     end
     -- The gate's load counter (see chat_gate.lua). nil when it cannot be read.

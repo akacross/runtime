@@ -46,6 +46,7 @@
 ]]
 
 local ffi = require 'ffi'
+local gamePtr = require('akacross.platform').ptr   -- ReSAMP's own CPad on 64-bit, the same layout
 
 local M = { _VERSION = '0.4.2' }
 
@@ -134,24 +135,24 @@ assert(ffi.sizeof('acp_Pad') == 0x134, 'acp_Pad size mismatch')
 assert(ffi.sizeof('acp_MouseControllerState') == 0x14, 'acp_MouseControllerState size mismatch')
 
 -- CPad::Pads, 0xB73458
-local pads = ffi.cast('acp_Pad*', 0xB73458)
+local pads = gamePtr('acp_Pad*', 0xB73458)
 
 -- CPad::NewMouseControllerState, 0xB73418. One global device, not per pad.
-local mouseState = ffi.cast('acp_MouseControllerState*', 0xB73418)
+local mouseState = gamePtr('acp_MouseControllerState*', 0xB73418)
 
 -- CPad::UpdateMouse (0x53F3C0) rotates Temp (raw DirectInput, this frame) ->
 -- New, New -> Old. New is what everything reads (and what suppression
 -- zeroes); deltas in Temp with zeroes in New mean something is eating the
 -- mouse.
-local mouseTemp = ffi.cast('acp_MouseControllerState*', 0xB73404)
-local mouseOld  = ffi.cast('acp_MouseControllerState*', 0xB7342C)
+local mouseTemp = gamePtr('acp_MouseControllerState*', 0xB73404)
+local mouseOld  = gamePtr('acp_MouseControllerState*', 0xB7342C)
 
 -- CCamera::m_fMouseAccelVertical (0xB6EC18) and m_fMouseAccelHorzntl
 -- (0xB6EC1C), statics. The horizontal one is the Options screen's Mouse
 -- Sensitivity (saved to gta_sa.set; akacross.settings maps it): read it
 -- freely, write it only through setMouseSensitivity's caveats.
-local mouseAccelV = ffi.cast('float*', 0xB6EC18)
-local mouseAccelH = ffi.cast('float*', 0xB6EC1C)
+local mouseAccelV = gamePtr('float*', 0xB6EC18)
+local mouseAccelH = gamePtr('float*', 0xB6EC1C)
 
 M.MAX_PADS = 2
 M.PRESSED  = 255

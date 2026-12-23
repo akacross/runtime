@@ -63,7 +63,8 @@ local function machineGuid()
     local okA, advapi = pcall(ffi.load, 'advapi32')
     if not okA then return '' end
     local ok, guid = pcall(function()
-        local hklm = ffi.cast('void*', 0x80000002)
+        -- HKEY_LOCAL_MACHINE, sign-extended as winreg.h does: the 64-bit API wants it so
+        local hklm = ffi.cast('void*', ffi.cast('intptr_t', ffi.cast('int32_t', 0x80000002)))
         local buf = ffi.new('char[128]')
         local len = ffi.new('unsigned long[1]', 128)
         local flags = RRF_RT_REG_SZ + RRF_SUBKEY_WOW6464KEY

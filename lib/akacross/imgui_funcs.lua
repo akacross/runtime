@@ -312,11 +312,16 @@ function imgui_funcs.mouseCaptureReset()
     for i = 0, 4 do mousePrev[i + 1] = io.MouseDown[i] and true or false end
 end
 
+local keptRanges = {}
 function imgui_funcs.loadFontIcons(fileOrMemory, fontSize, min, max, fontdata)
     local config = imgui.ImFontConfig()
     config.MergeMode = true
     config.PixelSnapH = true
-    local iconRanges = imgui.new.ImWchar[3](min, max, 0)
+    -- ImGui keeps the pointer until the atlas is built: a range table collected
+    -- before that left every icon a '?'. One per range, kept.
+    local key = tostring(min) .. ':' .. tostring(max)
+    local iconRanges = keptRanges[key] or imgui.new.ImWchar[3](min, max, 0)
+    keptRanges[key] = iconRanges
 	if fileOrMemory then
 		imgui.GetIO().Fonts:AddFontFromFileTTF(fontdata, fontSize, config, iconRanges)
 	else

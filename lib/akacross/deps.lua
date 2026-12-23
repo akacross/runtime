@@ -2180,8 +2180,7 @@ end
     onDone(ok, message, count)
 ]]
 function deps.syncAssets(cfg, onDone)
-    cfg = cfg or {}
-    if not platform.releases then return false end
+    cfg = cfg or {}   -- pictures and sounds: the same files on 64-bit
     local workDir = cfg.workDir or getWorkingDirectory()
     local m = cfg.manifest
     if not m and cfg.mod then

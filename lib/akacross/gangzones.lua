@@ -20,10 +20,12 @@ pcall(ffi.cdef, [[
         uint32_t dwAltColor;
     };
 ]])
+-- ReSAMP's pool (64-bit): its slots in use are bytes
+local game = require('akacross.platform').game
 pcall(ffi.cdef, [[
     struct stGangzonePool {
         struct stGangzone *pGangzone[1024];
-        int iIsListed[1024];
+        ]] .. (game and 'uint8_t' or 'int') .. [[ iIsListed[1024];
     };
 ]])
 
@@ -35,7 +37,7 @@ function M.refresh()
         poolPtr, poolData = nil, nil
         return nil, nil
     end
-    local ptr = sampGetGangzonePoolPtr()
+    local ptr = game and game.getGangZonePool() or not game and sampGetGangzonePoolPtr()
     if not ptr or ptr == 0 then
         poolPtr, poolData = nil, nil
     elseif ptr ~= poolPtr then

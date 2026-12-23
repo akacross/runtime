@@ -241,6 +241,8 @@ end
 
 function reloadWeapon()
 	if not sampIsCursorActive() and isPlayerPlaying(h) and isCharOnFoot(ped) then
+        local game = require('akacross.platform').game
+        if game then game.reloadWeapon(ped); return end
         local charPointer = getCharPointer(ped)
         local weaponSlot = mem.read(charPointer + 1816, 1, false)
         local weaponAddress = charPointer + 1440 + weaponSlot * 28 + 4
