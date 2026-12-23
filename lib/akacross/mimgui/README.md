@@ -196,6 +196,17 @@ What 1.72-era code meets on 1.93.1 beyond 1.92.8:
 - `StyleColorsDark` is greyer, and the DX9 backend sends pre-transformed
   vertices (faster with software vertex processing).
 
+## 64-bit MoonLoader (ReSAMP)
+
+The same three versions and `settings.lua` choice. 1.72 is compiled into
+ReSAMP's MoonLoader. 1.92.8 and 1.93.1 are 64-bit DLLs in
+`runtime/lib64/akacross/mimgui/`, built by
+[`lib64/native/mimgui/build.sh`](../../../lib64/native/mimgui/build.sh) from the
+sources above; they draw through the plugin's `Mimgui_GetHost` instead of
+D3D9. `cdefs.lua`, `imgui.lua` and `init.lua` are the 32-bit packages' own.
+With a DLL missing or a plugin without that export, the loader prints why and
+uses 1.72 (`loader.fallback`).
+
 ## carbJsonConfig
 
 `require('carbJsonConfig')` stays the unmodified upstream library, the same way

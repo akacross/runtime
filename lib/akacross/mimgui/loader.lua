@@ -58,28 +58,35 @@ local function applyCompat(version)
     apply(ok193, compat193, version)
 end
 
--- 64-bit (ReSAMP): one build, 1.72, on the ImGui compiled into its MoonLoader,
--- whatever version was asked for: runtime/lib64 has the files of v1_72 that
--- differ. A script that loaded the stock mimgui first keeps it, as below.
-local function loadX64()
-    if instance then return instance end
-    local stock = package.loaded['mimgui']
-    local name = type(stock) == 'table' and 'mimgui' or builds['1.72']
-    local okLoad, loaded = pcall(require, name)
-    if not okLoad then error('mimgui (lib64): ' .. tostring(loaded), 0) end
-    selected, instance, M.stock = '1.72', loaded, name == 'mimgui'
-    applyCompat('1.72')
-    installGate(package.loaded[name .. '.dx9'], package.loaded[name .. '.imgui'], '1.72')
-    return instance
+-- 64-bit (ReSAMP): 1.72 is compiled into its MoonLoader; the newer builds are
+-- DLLs in lib64 that draw through it (runtime/lib64/native/mimgui). One that
+-- cannot run here is known before its types register, and 1.72 stands in.
+local function usableX64(version)
+    if version == '1.72' then return true end
+    local dir = 'v' .. version:gsub('%.', '_')
+    local dll = platform.libDir() .. 'akacross\\mimgui\\' .. dir .. '\\cimguidx9_' .. dir .. '.dll'
+    if not doesFileExist(dll) then return false, dll .. ' is missing' end
+    local ffi = require('ffi')
+    pcall(ffi.cdef, 'const void* Mimgui_GetHost(unsigned int version);')
+    local ok, host = pcall(function() return ffi.C.Mimgui_GetHost(1) end)
+    if not ok or host == nil then return false, 'this MoonLoader plugin is too old for it' end
+    return true
 end
 
 -- Call before importing any UI module to override settings for one script.
 -- A failed native load still requires a fresh Lua state: ffi.cdef cannot undo.
 function M.load(version)
-    if X64 then return loadX64() end
     local explicit = version
     version = version or selected or require('akacross.mimgui.settings').version
     assert(builds[version], 'mimgui: unsupported version ' .. tostring(version) .. ' (use 1.72, 1.92.8 or 1.93.1)')
+    if X64 and M.fallback then return instance end
+    if X64 and not instance then
+        local ok, why = usableX64(version)
+        if not ok then
+            print(('[mimgui] %s: %s; using 1.72'):format(version, why))
+            M.fallback, version, explicit = why, '1.72', nil
+        end
+    end
     assert(not selected or selected == version,
         'mimgui: reload the script to switch from ' .. tostring(selected) .. ' to ' .. version)
     if instance then return instance end
