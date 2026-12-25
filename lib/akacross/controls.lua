@@ -42,7 +42,7 @@ local ffi = require 'ffi'
 local platform = require('akacross.platform')
 local game = platform.game   -- ReSAMP's functions on 64-bit, nil on 32-bit
 
-local M = { _VERSION = '0.1.1' }
+local M = { _VERSION = '0.1.2' }
 
 if not pcall(ffi.typeof, 'acp_ControllerConfig') then
     ffi.cdef[[

@@ -28,7 +28,7 @@
 -- the manifest generator reads SHIPS from the source, so the path is a literal.
 local SHIPS = { 'akacross/perf_host.lua' } -- luacheck: ignore
 
-local M = {_VERSION = '0.2.6'}
+local M = {_VERSION = '0.2.7'}
 -- lib or lib64 (akacross.platform; an install without it is 32-bit)
 local LIB do
     local ok, p = pcall(require, 'akacross.platform')

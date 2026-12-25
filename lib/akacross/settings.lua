@@ -32,7 +32,7 @@
 local ffi = require 'ffi'
 assert(not require('akacross.platform').x64, 'akacross.settings is for the 32-bit game')
 
-local M = { _VERSION = '0.3.0' }
+local M = { _VERSION = '0.3.1' }
 
 -- CMenuManager, 0xBA6748. Every offset below came out of SaveSettings.
 local MENU = 0xBA6748

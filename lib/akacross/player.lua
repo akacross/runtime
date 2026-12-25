@@ -6,7 +6,7 @@
     every pointer read is guarded and returns zero rather than faulting.
 ]]
 
-local M = { _VERSION = '0.4.0' }
+local M = { _VERSION = '0.4.1' }
 
 -- SA-MP's player pool is [0, 1004). Validate before calling a native: -1 is
 -- truthy, and indexing the pool with it can fault.

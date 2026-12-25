@@ -1,6 +1,6 @@
 -- Reconnect-safe access to SA-MP's gangzone pool.
 local ffi = require('ffi')
-local M = { _VERSION = '0.1.3' }
+local M = { _VERSION = '0.1.4' }
 -- Logs through akacross.log when it loads, else print.
 local L do
     local ok, logM = pcall(require, 'akacross.log')

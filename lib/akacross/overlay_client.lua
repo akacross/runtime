@@ -1,7 +1,7 @@
 -- Only numbers and strings cross MoonLoader's Lua states. SHIPS: the host
 -- this module import()s, read from the source by the manifest generator.
 local SHIPS = { 'akacross/overlay_host.lua' } -- luacheck: ignore
-local M = {_VERSION = '0.2.9'}
+local M = {_VERSION = '0.2.10'}
 -- lib or lib64 (akacross.platform; an install without it is 32-bit)
 local LIB do
     local ok, p = pcall(require, 'akacross.platform')

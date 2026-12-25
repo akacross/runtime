@@ -22,7 +22,7 @@
 
     net.resolve(host) polls the same way; info.ips on done (curl, lanes).
 ]]
-local M = { _VERSION = '0.1.0' }
+local M = { _VERSION = '0.1.1' }
 -- lib or lib64 (akacross.platform; an install without it is 32-bit)
 local LIB do
     local ok, p = pcall(require, 'akacross.platform')

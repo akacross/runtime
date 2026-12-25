@@ -19,7 +19,7 @@
 -- The gate this module import()s, shipped with every mod that requires this
 -- file; the manifest generator reads SHIPS from the source.
 local SHIPS = { 'akacross/chat_gate.lua' } -- luacheck: ignore
-local M = {_VERSION = '0.2.3'}
+local M = {_VERSION = '0.2.4'}
 local okProtocol, protocol = pcall(require, 'akacross.host_protocol')
 -- the host protocol these calls belong to (akacross.host_protocol)
 M.PROTOCOL = 1

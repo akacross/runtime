@@ -1,5 +1,5 @@
 local imgui_funcs = {}
-imgui_funcs._VERSION = '0.2.9'
+imgui_funcs._VERSION = '0.2.10'
 imgui_funcs.__index = imgui_funcs
 
 local imgui = require("akacross.mimgui")

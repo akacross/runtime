@@ -1,6 +1,21 @@
 {
     "entries": [
         {
+            "version": "1.5.0",
+            "date": "12/25/26",
+            "api": 2,
+            "supports": [
+                2
+            ],
+            "changes": [
+                "The shared runtime and the mods on it also run in ReSAMP, the 64-bit game. Its libraries live in lib64, so the two games never mix.",
+                "Updates and repairs only take files made for the game you play: a 32-bit game never gets 64-bit files, and the other way round. A DLL made for the wrong game is refused and fetched again.",
+                "When several mods miss the same shared file at once, each repairs it without getting in the way of the others. Before, the repair could fail and leave mods switched off until the next start.",
+                "Icons in the menus no longer sometimes turn into question marks after a mod starts.",
+                "In ReSAMP, the parts that hook the 32-bit game are off (core.dll and the shared chat gate); mods work without them there."
+            ]
+        },
+        {
             "version": "1.4.5",
             "date": "12/18/26",
             "api": 2,

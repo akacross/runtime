@@ -19,7 +19,7 @@
     accepts a gpci field if a safe source turns up later.
 ]]
 
-local M = { _VERSION = '0.1.0' }
+local M = { _VERSION = '0.1.1' }
 
 M.URL = 'https://updates.akacross.com/v1/checkin'
 

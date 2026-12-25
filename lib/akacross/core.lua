@@ -6,7 +6,7 @@
     Every script that loads it shares one copy: the DLL is never unloaded,
     and its hooks and state live there, not in any Lua state.
 ]]
-local M = { _VERSION = '0.1.5' }
+local M = { _VERSION = '0.1.6' }
 -- lib or lib64 (akacross.platform; an install without it is 32-bit)
 local LIB do
     local ok, p = pcall(require, 'akacross.platform')

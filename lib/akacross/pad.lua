@@ -48,7 +48,7 @@
 local ffi = require 'ffi'
 local gamePtr = require('akacross.platform').ptr   -- ReSAMP's own CPad on 64-bit, the same layout
 
-local M = { _VERSION = '0.4.2' }
+local M = { _VERSION = '0.4.3' }
 
 if not pcall(ffi.typeof, 'acp_Pad') then
     ffi.cdef[[

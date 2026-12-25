@@ -631,7 +631,7 @@ local function ModalNotification(title, text, button, style, duration)
     return AddModalNotification(title, text, button, style, duration)
 end
 
-M._VERSION = "2.1.3"
+M._VERSION = "2.1.4"
 M.Initialize = Initialize
 M.Notification = Notification
 M.ModalNotification = ModalNotification
