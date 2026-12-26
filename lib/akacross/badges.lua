@@ -8,7 +8,7 @@
     a colour means and a wrong badge looks confident.
 ]]
 
-local M = { _VERSION = '0.2.3' }
+local M = { _VERSION = '0.2.4' }
 
 -- Also for the side effect: akacross.colors installs the clr_* globals used
 -- below.
@@ -34,6 +34,7 @@ M.lists = {
     urp = {
         {color = clr_TEAM_BLUE_COLOR,       label = 'LSPD'},
         {color = clr_NOOSE,                 label = 'NOOSE'},
+        {color = clr_CHAOS,                 label = 'Chaos'},
         {color = clr_LSFMD,                 label = 'LSFMD'},
         {color = clr_WHITE,                 label = 'No Badge'},
         {color = clr_PATRON,                label = 'Patron'},

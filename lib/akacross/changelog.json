@@ -1,6 +1,18 @@
 {
     "entries": [
         {
+            "version": "1.5.1",
+            "date": "12/26/26",
+            "api": 2,
+            "supports": [
+                2
+            ],
+            "changes": [
+                "Unity Roleplay: the NOOSE badge shows again. The server changed the faction's colour from 990000 to 980000.",
+                "Unity Roleplay: the Chaos faction has a badge (8E8C46)."
+            ]
+        },
+        {
             "version": "1.5.0",
             "date": "12/25/26",
             "api": 2,

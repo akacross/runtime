@@ -1,5 +1,5 @@
 local Colors = {}
-Colors._VERSION = '0.1.7'
+Colors._VERSION = '0.1.8'
 Colors.__index = Colors
 
 local function round(value)
@@ -77,7 +77,8 @@ local clr = {
     LIGHTGREY2 = 0xBBBBBB, -- #BBBBBB
     LSPD = 0x2B60DE, -- #2B60DE
     LSFMD = 0xFF8DA1, -- #FF8DA1
-    NOOSE = 0x990000, -- #990000
+    NOOSE = 0x980000, -- #980000
+    CHAOS = 0x8E8C46, -- #8E8C46
     PATRON = 0x7EC8FF, -- #7EC8FF
     VIP = 0xC93CCE, -- #C93CCE
     ZOMBIE = 0x0BC436, -- #0BC436
